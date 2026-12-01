@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/dashboard
-          ref: 2f687fb331b9287cb8592f6e5c24f1f163724b9c
+          ref: f2fe4c983c0b1efc896c00c8508c603323ae957c
           path: dashboard
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/app-sdk
-          ref: 138397d382ae96af4949ba011735627df34240fa
+          ref: 2ae4f6d6a2458e3a6e4be2822c0b70d7b47f0be1
           path: app-sdk
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -291,7 +291,7 @@ jobs:
           # token the build job uses for sibling checkouts.
           DASH_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
-            "https://raw.githubusercontent.com/apteva/dashboard/2f687fb331b9287cb8592f6e5c24f1f163724b9c/package.json" \
+            "https://raw.githubusercontent.com/apteva/dashboard/f2fe4c983c0b1efc896c00c8508c603323ae957c/package.json" \
             | jq -r .version)
           INT_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
@@ -462,7 +462,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/dashboard
-          ref: 2f687fb331b9287cb8592f6e5c24f1f163724b9c
+          ref: f2fe4c983c0b1efc896c00c8508c603323ae957c
           path: dashboard
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -478,7 +478,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/app-sdk
-          ref: 138397d382ae96af4949ba011735627df34240fa
+          ref: 2ae4f6d6a2458e3a6e4be2822c0b70d7b47f0be1
           path: app-sdk
           token: ${{ secrets.REPO_TOKEN }}
 
