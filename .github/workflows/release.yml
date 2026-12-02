@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/core
-          ref: c43e129ba45ac5f1aacc6edb18455dde42ee6aa6
+          ref: 0e6765ecc1c18ab4fb7aa0432993392cdf09784b
           path: core
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 2a3492a46b95f1513baa1ed05a7e5a96adb5839a
+          ref: 95e4432cdafb64752a64e6d949ba4cb333b9d25e
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/integrations
-          ref: 1c99036611a76933d564cceeed39ae6aa20aa71d
+          ref: 3b29d6534fe1fe7edad408b1cc91152280a8abf8
           path: integrations
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -295,7 +295,7 @@ jobs:
             | jq -r .version)
           INT_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
-            "https://raw.githubusercontent.com/apteva/integrations/1c99036611a76933d564cceeed39ae6aa20aa71d/package.json" \
+            "https://raw.githubusercontent.com/apteva/integrations/3b29d6534fe1fe7edad408b1cc91152280a8abf8/package.json" \
             | jq -r .version)
           DARWIN_ARM64=$(sha256sum "artifacts/apteva-${VERSION}-darwin-arm64.tar.gz" | awk '{print $1}')
           DARWIN_AMD64=$(sha256sum "artifacts/apteva-${VERSION}-darwin-amd64.tar.gz" | awk '{print $1}')
@@ -446,7 +446,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/core
-          ref: c43e129ba45ac5f1aacc6edb18455dde42ee6aa6
+          ref: 0e6765ecc1c18ab4fb7aa0432993392cdf09784b
           path: core
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -454,7 +454,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 2a3492a46b95f1513baa1ed05a7e5a96adb5839a
+          ref: 95e4432cdafb64752a64e6d949ba4cb333b9d25e
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -486,7 +486,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/integrations
-          ref: 1c99036611a76933d564cceeed39ae6aa20aa71d
+          ref: 3b29d6534fe1fe7edad408b1cc91152280a8abf8
           path: integrations
           token: ${{ secrets.REPO_TOKEN }}
 
