@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/core
-          ref: 9bb99fad6031e7ee4906394c9a42430e4e79b912
+          ref: c43e129ba45ac5f1aacc6edb18455dde42ee6aa6
           path: core
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 4b7330462eb8d68e7eb9701c6eca5e69447b8743
+          ref: 2a3492a46b95f1513baa1ed05a7e5a96adb5839a
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/dashboard
-          ref: f2fe4c983c0b1efc896c00c8508c603323ae957c
+          ref: a34abc341d1ee7a46f8cf523f0ce0fc2876ff4d9
           path: dashboard
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/app-sdk
-          ref: 2ae4f6d6a2458e3a6e4be2822c0b70d7b47f0be1
+          ref: 1cef1498dbcb822bd33131b1438ecfa4d5e7c69d
           path: app-sdk
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/integrations
-          ref: 3dddf93f41a83c82cb365c71df0361d993e751e2
+          ref: 1c99036611a76933d564cceeed39ae6aa20aa71d
           path: integrations
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -291,11 +291,11 @@ jobs:
           # token the build job uses for sibling checkouts.
           DASH_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
-            "https://raw.githubusercontent.com/apteva/dashboard/f2fe4c983c0b1efc896c00c8508c603323ae957c/package.json" \
+            "https://raw.githubusercontent.com/apteva/dashboard/a34abc341d1ee7a46f8cf523f0ce0fc2876ff4d9/package.json" \
             | jq -r .version)
           INT_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
-            "https://raw.githubusercontent.com/apteva/integrations/3dddf93f41a83c82cb365c71df0361d993e751e2/package.json" \
+            "https://raw.githubusercontent.com/apteva/integrations/1c99036611a76933d564cceeed39ae6aa20aa71d/package.json" \
             | jq -r .version)
           DARWIN_ARM64=$(sha256sum "artifacts/apteva-${VERSION}-darwin-arm64.tar.gz" | awk '{print $1}')
           DARWIN_AMD64=$(sha256sum "artifacts/apteva-${VERSION}-darwin-amd64.tar.gz" | awk '{print $1}')
@@ -446,7 +446,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/core
-          ref: 9bb99fad6031e7ee4906394c9a42430e4e79b912
+          ref: c43e129ba45ac5f1aacc6edb18455dde42ee6aa6
           path: core
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -454,7 +454,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 4b7330462eb8d68e7eb9701c6eca5e69447b8743
+          ref: 2a3492a46b95f1513baa1ed05a7e5a96adb5839a
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -462,7 +462,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/dashboard
-          ref: f2fe4c983c0b1efc896c00c8508c603323ae957c
+          ref: a34abc341d1ee7a46f8cf523f0ce0fc2876ff4d9
           path: dashboard
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -478,7 +478,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/app-sdk
-          ref: 2ae4f6d6a2458e3a6e4be2822c0b70d7b47f0be1
+          ref: 1cef1498dbcb822bd33131b1438ecfa4d5e7c69d
           path: app-sdk
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -486,7 +486,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/integrations
-          ref: 3dddf93f41a83c82cb365c71df0361d993e751e2
+          ref: 1c99036611a76933d564cceeed39ae6aa20aa71d
           path: integrations
           token: ${{ secrets.REPO_TOKEN }}
 
