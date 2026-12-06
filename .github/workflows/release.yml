@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 1564adba25c37bb2878a5249f66e565b90408f2d
+          ref: fa375eb98e2e7991281ab86a996b522c669c3294
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/integrations
-          ref: 3b29d6534fe1fe7edad408b1cc91152280a8abf8
+          ref: 0cd4d4bcdd3c963807c310de0827906c1fd23bf0
           path: integrations
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -295,7 +295,7 @@ jobs:
             | jq -r .version)
           INT_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
-            "https://raw.githubusercontent.com/apteva/integrations/3b29d6534fe1fe7edad408b1cc91152280a8abf8/package.json" \
+            "https://raw.githubusercontent.com/apteva/integrations/0cd4d4bcdd3c963807c310de0827906c1fd23bf0/package.json" \
             | jq -r .version)
           DARWIN_ARM64=$(sha256sum "artifacts/apteva-${VERSION}-darwin-arm64.tar.gz" | awk '{print $1}')
           DARWIN_AMD64=$(sha256sum "artifacts/apteva-${VERSION}-darwin-amd64.tar.gz" | awk '{print $1}')
@@ -454,7 +454,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 1564adba25c37bb2878a5249f66e565b90408f2d
+          ref: fa375eb98e2e7991281ab86a996b522c669c3294
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -486,7 +486,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/integrations
-          ref: 3b29d6534fe1fe7edad408b1cc91152280a8abf8
+          ref: 0cd4d4bcdd3c963807c310de0827906c1fd23bf0
           path: integrations
           token: ${{ secrets.REPO_TOKEN }}
 
