@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 7037497ce5a3ce25dc6789dc14cdc603c2f8649f
+          ref: cc8a6f9933dca4e3abfe717ac666d99ced56523d
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -454,7 +454,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 7037497ce5a3ce25dc6789dc14cdc603c2f8649f
+          ref: cc8a6f9933dca4e3abfe717ac666d99ced56523d
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
