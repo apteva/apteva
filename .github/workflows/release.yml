@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 91ec63b3637cb0c4a279d37e9b042e872491871d
+          ref: d0bc2c73a8b7aa3805728fa48281ca960a7e9886
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -66,7 +66,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/dashboard
-          ref: e569ae922a24f7b4c1ddfed9a91f5ecef9ec0421
+          ref: 25a1c4a5a0d2dfdb5cef8d75af0aff0c640f9519
           path: dashboard
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/app-sdk
-          ref: 3725cea6507293ed2cd3fcb0e8c1ba86eaecf08a
+          ref: 1e251165ae663cac89f9641af391abafdeb73b58
           path: app-sdk
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -291,7 +291,7 @@ jobs:
           # token the build job uses for sibling checkouts.
           DASH_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
-            "https://raw.githubusercontent.com/apteva/dashboard/e569ae922a24f7b4c1ddfed9a91f5ecef9ec0421/package.json" \
+            "https://raw.githubusercontent.com/apteva/dashboard/25a1c4a5a0d2dfdb5cef8d75af0aff0c640f9519/package.json" \
             | jq -r .version)
           INT_VER=$(curl -fsSL \
             -H "Authorization: token ${REPO_TOKEN}" \
@@ -392,6 +392,31 @@ jobs:
             require('fs').writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
           "
 
+      - name: Download this release's native archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apteva-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Bind npm installer to verified native artifacts
+        run: node scripts/npm-manifest.js artifacts
+
+      - name: Smoke test the packaged installer against the Linux release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          export APTEVA_HOME="$work/home"
+          mkdir -p "$APTEVA_HOME/releases" "$work/client"
+          cp "artifacts/apteva-$VERSION-linux-amd64.tar.gz" "$APTEVA_HOME/releases/"
+          npm pack --offline --pack-destination "$work"
+          cd "$work/client"
+          npm install --offline --no-audit --no-fund "$work/apteva-$VERSION.tgz"
+          test "$(node_modules/.bin/apteva version)" = "apteva $VERSION"
+
       # Idempotency check — humans sometimes publish from their
       # laptop before the workflow finishes. Without this guard the
       # job's `npm publish` 403s on "version already published" and
@@ -454,7 +479,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/server
-          ref: 91ec63b3637cb0c4a279d37e9b042e872491871d
+          ref: d0bc2c73a8b7aa3805728fa48281ca960a7e9886
           path: server
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -462,7 +487,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/dashboard
-          ref: e569ae922a24f7b4c1ddfed9a91f5ecef9ec0421
+          ref: 25a1c4a5a0d2dfdb5cef8d75af0aff0c640f9519
           path: dashboard
           token: ${{ secrets.REPO_TOKEN }}
 
@@ -478,7 +503,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: apteva/app-sdk
-          ref: 3725cea6507293ed2cd3fcb0e8c1ba86eaecf08a
+          ref: 1e251165ae663cac89f9641af391abafdeb73b58
           path: app-sdk
           token: ${{ secrets.REPO_TOKEN }}
 

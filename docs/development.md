@@ -60,7 +60,11 @@ Normal unit tests do not require a running platform. See [app scenarios](testing
 
 The release workflow checks out the companion repositories as siblings, builds the dashboard and integration assets before embedding them in the server, and packages the native binaries. Build commands still target the root CLI package.
 
-Keep `package.json`, `cli.js`, and `install.js` together at the repository root. The npm installer reads that package version and retains its current binary lookup paths.
+The release job runs `node scripts/npm-manifest.js artifacts` against all four native archives. It includes the resulting `release-manifest.json` in the npm package. Packaging fails if any archive or required binary is missing, or the manifest version differs from the package version. Never generate this file from a moving latest release.
+
+The installer verifies archive and executable sizes and SHA-256 hashes against the bundled manifest. It keeps at least 256 MiB of headroom in its space estimates, verifies staged binaries, then activates the version by renaming the `bin/current` symlink. A valid cached archive can repair an interrupted install offline. The npm wrapper uses one complete set from the shared installation or its private `.native` directory.
+
+Run `bun test ./install.test.js` for installer regression tests and `bash scripts/test-npm-install.sh` for an offline npm lifecycle test. Both use temporary homes and small fixture archives.
 
 Keep `version.json` at the repository root. Installed CLIs and servers fetch `https://raw.githubusercontent.com/apteva/apteva/main/version.json`; moving it would break update discovery for existing installations. Preserve release archive and binary names as well.
 

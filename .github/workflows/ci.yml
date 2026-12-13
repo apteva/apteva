@@ -23,3 +23,17 @@ jobs:
           go build -ldflags="-X main.Version=ci" -o "$RUNNER_TEMP/apteva" .
           test "$("$RUNNER_TEMP/apteva" version)" = "apteva ci"
           "$RUNNER_TEMP/apteva" --help
+
+  installer:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [18, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test ./install.test.js
+      - run: bash scripts/test-npm-install.sh

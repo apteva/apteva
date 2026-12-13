@@ -6,7 +6,8 @@
     "apteva": "./cli.js"
   },
   "scripts": {
-    "postinstall": "node install.js"
+    "postinstall": "node install.js",
+    "prepack": "node -e \"require('./install').checkManifest(require('./release-manifest.json'), require('./package.json').version)\""
   },
   "keywords": [
     "ai",
@@ -27,7 +28,8 @@
   },
   "files": [
     "cli.js",
-    "install.js"
+    "install.js",
+    "release-manifest.json"
   ],
   "homepage": "https://apteva.ai"
 }
