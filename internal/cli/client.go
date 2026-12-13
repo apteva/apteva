@@ -14,6 +14,7 @@ import (
 )
 
 type coreClient struct {
+	setupToken     string // only sent to a locally spawned server during registration
 	base           string
 	client         *http.Client
 	apiKey         string // Bearer token for server auth
@@ -21,8 +22,11 @@ type coreClient struct {
 }
 
 func newCoreClient(addr string) *coreClient {
+	if !strings.Contains(addr, "://") {
+		addr = "http://" + addr
+	}
 	return &coreClient{
-		base:   "http://" + addr,
+		base:   strings.TrimRight(addr, "/"),
 		client: &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -55,7 +59,10 @@ func (c *coreClient) coreURL(path string) string {
 
 // health checks if server/core is reachable.
 func (c *coreClient) health() error {
-	req, _ := http.NewRequest("GET", c.coreURL("/health"), nil)
+	req, err := http.NewRequest("GET", c.coreURL("/health"), nil)
+	if err != nil {
+		return err
+	}
 	resp, err := c.do(req)
 	if err != nil {
 		return err
@@ -134,59 +141,6 @@ func (c *coreClient) submitCLIReply(text string) error {
 	}
 	resp.Body.Close()
 	return nil
-}
-
-// pushProvidersToCore fetches all LLM providers from server and pushes config to core (hot-reload).
-func (c *coreClient) pushProvidersToCore() {
-	data, err := c.serverGet("/providers")
-	if err != nil {
-		return
-	}
-	var provs []struct {
-		ID   int64  `json:"id"`
-		Type string `json:"type"`
-	}
-	json.Unmarshal(data, &provs)
-
-	// Get current default from core
-	defaultProv := ""
-	if coreCfg, err := c.getConfig(); err == nil {
-		if ps, ok := coreCfg["providers"].([]any); ok {
-			for _, raw := range ps {
-				if pm, ok := raw.(map[string]any); ok {
-					if def, _ := pm["default"].(bool); def {
-						defaultProv, _ = pm["name"].(string)
-					}
-				}
-			}
-		}
-	}
-
-	var configs []map[string]any
-	for _, p := range provs {
-		switch p.Type {
-		case "fireworks", "openai", "anthropic", "google", "ollama":
-			detail, _ := c.serverGet(fmt.Sprintf("/providers/%d", p.ID))
-			var pd struct {
-				Data map[string]string `json:"data"`
-			}
-			json.Unmarshal(detail, &pd)
-			entry := map[string]any{
-				"name":    p.Type,
-				"default": p.Type == defaultProv,
-				"models": map[string]string{
-					"large":  pd.Data["model_large"],
-					"medium": pd.Data["model_medium"],
-					"small":  pd.Data["model_small"],
-				},
-			}
-			configs = append(configs, entry)
-		}
-	}
-	if len(configs) > 0 {
-		body, _ := json.Marshal(map[string]any{"providers": configs})
-		c.do(c.putRequest("/config", body))
-	}
 }
 
 // connectTelegram tells the server to start a Telegram gateway for this instance.
