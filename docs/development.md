@@ -46,7 +46,15 @@ To connect to an existing server:
 ./apteva --no-spawn --server localhost:5280
 ```
 
-`TestStartupFlow` is opt-in with `RUN_STARTUP_TEST=1`; it starts real server and core processes. Normal unit tests do not require a running platform. See [app scenarios](testing-scenarios.md) and [multi-agent topology](test-topology.md) for the CLI's app test runner.
+The opt-in startup test runs the terminal onboarding code with a temporary home, a real Server and Core, and a local provider fixture. It checks first-account registration, project-scoped connections, model selection, agent startup, and the terminal reply channel. It requires no provider account or model calls.
+
+```sh
+APTEVA_SERVER_BIN=/absolute/path/to/apteva-server \
+APTEVA_CORE_BIN=/absolute/path/to/apteva-core \
+RUN_STARTUP_TEST=1 go test -count=1 -run '^TestStartupFlow$' ./internal/cli
+```
+
+Normal unit tests do not require a running platform. See [app scenarios](testing-scenarios.md) and [multi-agent topology](test-topology.md) for the CLI's app test runner.
 
 ## Releases and compatibility
 

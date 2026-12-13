@@ -1,10 +1,9 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/http"
+
 	"os/exec"
 	"strings"
 	"time"
@@ -73,12 +72,15 @@ type providerDetail struct {
 	currentSmall      string
 	builtinTools      []string
 	availableBuiltins []string
-	models            []struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		ContextSize int    `json:"context_size"`
-	}
 }
+type providerModel struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ContextSize int    `json:"context_size"`
+}
+
+func (p providerDetail) label() string { return fmt.Sprintf("%s · %s (#%d)", p.ptype, p.name, p.id) }
+
 type providerInfoMsg struct { // single provider selected for editing
 	detail providerDetail
 }
@@ -93,13 +95,10 @@ type providerModelListMsg struct { // model list ready for search modal
 	items      []modalSearchItem
 	client     *coreClient
 }
-type credentialUpdateMsg struct { // chain through credential fields
-	providerID int64
-	ptype      string
-	fields     []string
-	values     map[string]string
-	fieldIdx   int
-	client     *coreClient
+type providerKeyPrompt struct {
+	provider *providerOption
+	project  string
+	client   *coreClient
 }
 type providerAddMsg struct { // add a new provider
 	client *coreClient
@@ -107,14 +106,6 @@ type providerAddMsg struct { // add a new provider
 type providerAddedMsg struct { // provider was added
 	ptype string
 	err   error
-}
-type providerNeedKeyMsg struct { // need API key input for new provider
-	client *coreClient
-	ptype  string
-	envVar string
-	large  string
-	medium string
-	small  string
 }
 type builtinToolsToggleMsg struct { // show toggle for built-in tools
 	providerID int64
@@ -1339,7 +1330,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if p.isDefault {
 				marker = "  ●"
 			}
-			label := fmt.Sprintf("%s %s", marker, p.ptype)
+			label := fmt.Sprintf("%s %s", marker, p.label())
 			if p.isDefault {
 				label += " (default)"
 			}
@@ -1357,7 +1348,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				lines = append(lines, fmt.Sprintf("    built-in: %s", strings.Join(p.builtinTools, ", ")))
 			}
 			lines = append(lines, "")
-			items = append(items, p.ptype)
+			items = append(items, p.label())
 		}
 		items = append(items, "add provider")
 
@@ -1371,7 +1362,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Find the selected provider
 			for _, p := range allProviders {
-				if p.ptype == selected {
+				if p.label() == selected {
 					detail := p
 					return func() tea.Msg {
 						return providerInfoMsg{detail: detail}
@@ -1396,7 +1387,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			lines = append(lines, fmt.Sprintf("  Built-in: %s", strings.Join(p.builtinTools, ", ")))
 		}
 		lines = append(lines, "")
-		lines = append(lines, fmt.Sprintf("  %d models available", len(p.models)))
+		lines = append(lines, fmt.Sprintf("  Connection: %s (#%d)", p.name, p.id))
 		lines = append(lines, "")
 
 		items := []string{"large model", "medium model", "small model"}
@@ -1410,7 +1401,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		cli := m.client
 		providerID := p.id
-		models := p.models
+
 		builtins := p.builtinTools
 		availBuiltins := p.availableBuiltins
 		m.openSelectModal("PROVIDER — "+strings.ToUpper(p.ptype), lines, items, "", func(selected string) tea.Cmd {
@@ -1439,48 +1430,15 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if selected == "set as default" {
 				ptype := p.ptype
 				return func() tea.Msg {
-					// Fetch all providers, rebuild with this one as default, push to core
-					data, err := cli.serverGet("/providers")
-					if err != nil {
-						return modalMsg{title: "ERROR", text: "  " + err.Error()}
-					}
-					var provs []struct {
-						ID   int64  `json:"id"`
-						Type string `json:"type"`
-					}
-					json.Unmarshal(data, &provs)
-
-					var configs []map[string]any
-					for _, p := range provs {
-						switch p.Type {
-						case "fireworks", "openai", "anthropic", "google", "ollama":
-							detail, _ := cli.serverGet(fmt.Sprintf("/providers/%d", p.ID))
-							var pd struct {
-								Data map[string]string `json:"data"`
-							}
-							json.Unmarshal(detail, &pd)
-							entry := map[string]any{
-								"name":    p.Type,
-								"default": p.Type == ptype,
-								"models": map[string]string{
-									"large":  pd.Data["model_large"],
-									"medium": pd.Data["model_medium"],
-									"small":  pd.Data["model_small"],
-								},
-							}
-							configs = append(configs, entry)
-						}
-					}
-					if len(configs) > 0 {
-						body, _ := json.Marshal(map[string]any{"providers": configs})
-						cli.do(cli.putRequest("/config", body))
+					if err := cli.setDefaultProvider(ptype); err != nil {
+						return modalMsg{title: "ERROR", text: err.Error()}
 					}
 					return modalMsg{title: "DEFAULT", text: fmt.Sprintf("  %s is now the default provider.", ptype)}
 				}
 			}
 			if selected == "remove provider" {
 				return func() tea.Msg {
-					err := cli.serverDelete(fmt.Sprintf("/providers/%d", providerID))
+					err := cli.requestJSON("DELETE", fmt.Sprintf("/connections/%d", providerID), nil, nil)
 					if err != nil {
 						return modalMsg{title: "ERROR", text: "  " + err.Error()}
 					}
@@ -1489,125 +1447,42 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Model change
 			tier := strings.TrimSuffix(selected, " model")
-			var si []modalSearchItem
-			for _, model := range models {
-				label := model.ID
-				if model.ContextSize > 0 {
-					label = fmt.Sprintf("%-40s %dK ctx", model.ID, model.ContextSize/1024)
-				}
-				si = append(si, modalSearchItem{slug: model.ID, label: label})
-			}
 			return func() tea.Msg {
+				var models []providerModel
+				if err := cli.requestJSON("GET", fmt.Sprintf("/connections/%d/models", providerID), nil, &models); err != nil {
+					return modalMsg{title: "MODELS", text: err.Error()}
+				}
+				var si []modalSearchItem
+				for _, model := range models {
+					label := model.ID
+					if model.ContextSize > 0 {
+						label = fmt.Sprintf("%-40s %dK ctx", model.ID, model.ContextSize/1024)
+					}
+					si = append(si, modalSearchItem{slug: model.ID, label: label})
+				}
 				return providerModelListMsg{tier: tier, providerID: providerID, items: si, client: cli}
 			}
 		})
 		return m, nil
 
-	case credentialUpdateMsg:
-		if msg.fieldIdx >= len(msg.fields) {
-			// All fields collected — update provider.
-			cli := msg.client
-			pid := msg.providerID
-			values := msg.values
-			return m, func() tea.Msg {
-				// Read existing, merge, PUT back
-				detail, err := cli.serverGet(fmt.Sprintf("/providers/%d", pid))
-				if err != nil {
-					return modalMsg{title: "ERROR", text: "  " + err.Error()}
-				}
-				var pd struct {
-					Type string            `json:"type"`
-					Name string            `json:"name"`
-					Data map[string]string `json:"data"`
-				}
-				json.Unmarshal(detail, &pd)
-				if pd.Data == nil {
-					pd.Data = map[string]string{}
-				}
-				for k, v := range values {
-					pd.Data[k] = v
-				}
-				putBody, _ := json.Marshal(pd)
-				req, _ := http.NewRequest("PUT", cli.apiBase()+fmt.Sprintf("/providers/%d", pid), bytes.NewReader(putBody))
-				req.Header.Set("Content-Type", "application/json")
-				if cli.apiKey != "" {
-					req.Header.Set("Authorization", "Bearer "+cli.apiKey)
-				}
-				resp, err := cli.do(req)
-				if err != nil {
-					return modalMsg{title: "ERROR", text: "  " + err.Error()}
-				}
-				resp.Body.Close()
-				return modalMsg{title: "CREDENTIALS", text: "  Credentials updated."}
-			}
-		}
-		field := msg.fields[msg.fieldIdx]
-		remaining := msg
-		m.openInputModal(
-			"CREDENTIALS — "+strings.ToUpper(msg.ptype),
-			[]string{"", fmt.Sprintf("  Field %d/%d: %s", msg.fieldIdx+1, len(msg.fields), field), ""},
-			field,
-			func(value string) tea.Cmd {
-				remaining.values[field] = value
-				remaining.fieldIdx++
-				return func() tea.Msg { return remaining }
-			},
-		)
-		return m, nil
-
 	case providerAddMsg:
 		cli := msg.client
-		providerTypes := []string{"fireworks", "openai", "anthropic", "google", "ollama"}
-		m.openSelectModal("ADD PROVIDER", []string{"", "  Select provider type:", ""}, providerTypes, "", func(selected string) tea.Cmd {
-			p := getProviderByName(selected)
-			if p == nil {
-				return func() tea.Msg {
-					return modalMsg{title: "ERROR", text: fmt.Sprintf("  Unknown provider: %s", selected)}
-				}
-			}
-			if selected == "ollama" {
-				// No API key needed
-				return func() tea.Msg {
-					body, _ := json.Marshal(map[string]any{
-						"type": selected, "name": selected,
-						"data": map[string]string{
-							"model_large":  p.Large,
-							"model_medium": p.Medium,
-							"model_small":  p.Small,
-						},
-					})
-					_, err := cli.serverPost("/providers", body)
-					return providerAddedMsg{ptype: selected, err: err}
-				}
-			}
-			// Need API key — return msg to trigger input modal
-			provName := selected
-			envVar := p.EnvVar
-			lg, md, sm := p.Large, p.Medium, p.Small
+		project := m.aptevaCfg.ProjectID
+		var options []string
+		for _, p := range providers {
+			options = append(options, p.Name)
+		}
+		m.openSelectModal("ADD PROVIDER", []string{"", "  Select provider type:", ""}, options, "", func(selected string) tea.Cmd {
 			return func() tea.Msg {
-				return providerNeedKeyMsg{client: cli, ptype: provName, envVar: envVar, large: lg, medium: md, small: sm}
+				return providerKeyPrompt{provider: getProviderByName(selected), project: project, client: cli}
 			}
 		})
 		return m, nil
 
-	case providerNeedKeyMsg:
-		cli := msg.client
-		ptype := msg.ptype
-		envVar := msg.envVar
-		lg, md, sm := msg.large, msg.medium, msg.small
-		m.openInputModal(strings.ToUpper(ptype)+" API KEY", []string{"", "  Enter API key:", ""}, "Key", func(apiKey string) tea.Cmd {
+	case providerKeyPrompt:
+		m.openInputModal(strings.ToUpper(msg.provider.Name)+" API KEY", []string{"", "  Enter API key:", ""}, "Key", func(key string) tea.Cmd {
 			return func() tea.Msg {
-				body, _ := json.Marshal(map[string]any{
-					"type": ptype, "name": ptype,
-					"data": map[string]string{
-						envVar:         apiKey,
-						"model_large":  lg,
-						"model_medium": md,
-						"model_small":  sm,
-					},
-				})
-				_, err := cli.serverPost("/providers", body)
-				return providerAddedMsg{ptype: ptype, err: err}
+				return providerAddedMsg{ptype: msg.provider.Name, err: msg.client.addProvider(msg.project, msg.provider, key)}
 			}
 		})
 		return m, nil
@@ -1616,8 +1491,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.openModal("ERROR", []string{"", "  " + msg.err.Error()})
 		} else {
-			go m.client.pushProvidersToCore()
-			m.openModal("PROVIDER ADDED", []string{"", fmt.Sprintf("  %s added and activated.", msg.ptype)})
+
+			m.openModal("PROVIDER ADDED", []string{"", fmt.Sprintf("  %s connected. Restart the agent to load it.", msg.ptype)})
 		}
 		return m, nil
 
@@ -1631,32 +1506,9 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				providerID := msg.providerID
 				tier := msg.tier
 				return func() tea.Msg {
-					// Read existing provider data, merge change, PUT back
-					detail, err := cli.serverGet(fmt.Sprintf("/providers/%d", providerID))
-					if err != nil {
+					if err := cli.configureRuntime(providerID, map[string]any{"model_" + tier: modelID}); err != nil {
 						return providerModelSetMsg{tier: tier, err: err}
 					}
-					var pd struct {
-						Type string            `json:"type"`
-						Name string            `json:"name"`
-						Data map[string]string `json:"data"`
-					}
-					json.Unmarshal(detail, &pd)
-					if pd.Data == nil {
-						pd.Data = map[string]string{}
-					}
-					pd.Data["model_"+tier] = modelID
-					body, _ := json.Marshal(pd)
-					req, _ := http.NewRequest("PUT", cli.apiBase()+fmt.Sprintf("/providers/%d", providerID), bytes.NewReader(body))
-					req.Header.Set("Content-Type", "application/json")
-					if cli.apiKey != "" {
-						req.Header.Set("Authorization", "Bearer "+cli.apiKey)
-					}
-					resp, err := cli.do(req)
-					if err != nil {
-						return providerModelSetMsg{tier: tier, err: err}
-					}
-					resp.Body.Close()
 					return providerModelSetMsg{tier: tier, model: modelID}
 				}
 			},
@@ -1682,34 +1534,10 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for b := range enabledSet {
 				newEnabled = append(newEnabled, b)
 			}
-			btJSON, _ := json.Marshal(newEnabled)
 			return func() tea.Msg {
-				// Read existing, merge, PUT back
-				detail, err := cli.serverGet(fmt.Sprintf("/providers/%d", providerID))
-				if err != nil {
+				if err := cli.configureRuntime(providerID, map[string]any{"builtins": map[string]any{tool: map[string]bool{"enabled": enabledSet[tool]}}}); err != nil {
 					return providerModelSetMsg{tier: "builtin", err: err}
 				}
-				var pd struct {
-					Type string            `json:"type"`
-					Name string            `json:"name"`
-					Data map[string]string `json:"data"`
-				}
-				json.Unmarshal(detail, &pd)
-				if pd.Data == nil {
-					pd.Data = map[string]string{}
-				}
-				pd.Data["builtin_tools"] = string(btJSON)
-				body, _ := json.Marshal(pd)
-				req, _ := http.NewRequest("PUT", cli.apiBase()+fmt.Sprintf("/providers/%d", providerID), bytes.NewReader(body))
-				req.Header.Set("Content-Type", "application/json")
-				if cli.apiKey != "" {
-					req.Header.Set("Authorization", "Bearer "+cli.apiKey)
-				}
-				resp, err := cli.do(req)
-				if err != nil {
-					return providerModelSetMsg{tier: "builtin", err: err}
-				}
-				resp.Body.Close()
 				return providerModelSetMsg{tier: "builtin", model: strings.Join(newEnabled, ", ")}
 			}
 		})
@@ -1719,8 +1547,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.openModal("PROVIDER", []string{"", "  ERROR: " + msg.err.Error()})
 		} else {
-			go m.client.pushProvidersToCore()
-			m.openModal("PROVIDER", []string{"", fmt.Sprintf("  %s model set to: %s", msg.tier, msg.model)})
+
+			m.openModal("PROVIDER", []string{"", fmt.Sprintf("  %s saved as %s. Restart the agent to apply changes.", msg.tier, msg.model)})
 		}
 		return m, nil
 
@@ -2300,80 +2128,12 @@ func (m *tuiModel) handleCommand(text string) (tuiModel, tea.Cmd) {
 		)
 
 	case "/provider":
-		cli := m.client
+		cli, project := m.client, m.aptevaCfg.ProjectID
 		return *m, func() tea.Msg {
-			data, err := cli.serverGet("/providers")
+			details, err := cli.providerDetails(project)
 			if err != nil {
-				return modalMsg{title: "PROVIDERS", text: "  ERROR: " + err.Error()}
+				return modalMsg{title: "PROVIDERS", text: err.Error()}
 			}
-			var providers []struct {
-				ID   int64  `json:"id"`
-				Type string `json:"type"`
-				Name string `json:"name"`
-			}
-			json.Unmarshal(data, &providers)
-			if len(providers) == 0 {
-				return modalMsg{title: "PROVIDERS", text: "  No provider configured.\n  Run /setup to add one."}
-			}
-
-			// Available built-in tools per provider type
-			availableBuiltins := map[string][]string{
-				"anthropic": {"code_execution", "web_search"},
-				"openai":    {"code_interpreter"},
-				"google":    {"code_execution"},
-			}
-
-			// Get actual default from core's config
-			defaultProvider := ""
-			if coreCfg, err := cli.getConfig(); err == nil {
-				if provs, ok := coreCfg["providers"].([]any); ok {
-					for _, raw := range provs {
-						if pm, ok := raw.(map[string]any); ok {
-							if def, _ := pm["default"].(bool); def {
-								defaultProvider, _ = pm["name"].(string)
-							}
-						}
-					}
-				}
-			}
-
-			var details []providerDetail
-			for _, p := range providers {
-				// Only include LLM providers
-				switch strings.ToLower(p.Type) {
-				case "fireworks", "openai", "anthropic", "google", "ollama":
-				default:
-					continue
-				}
-
-				detail := providerDetail{
-					id:        p.ID,
-					ptype:     p.Type,
-					name:      p.Name,
-					isDefault: strings.EqualFold(p.Type, defaultProvider),
-				}
-
-				// Get model list
-				modelData, _ := cli.serverGet(fmt.Sprintf("/providers/%d/models", p.ID))
-				json.Unmarshal(modelData, &detail.models)
-
-				// Get current config
-				cfgData, _ := cli.serverGet(fmt.Sprintf("/providers/%d", p.ID))
-				var provCfg struct {
-					Data map[string]string `json:"data"`
-				}
-				json.Unmarshal(cfgData, &provCfg)
-				detail.currentLarge = provCfg.Data["model_large"]
-				detail.currentMedium = provCfg.Data["model_medium"]
-				detail.currentSmall = provCfg.Data["model_small"]
-				if bt := provCfg.Data["builtin_tools"]; bt != "" {
-					json.Unmarshal([]byte(bt), &detail.builtinTools)
-				}
-				detail.availableBuiltins = availableBuiltins[p.Type]
-
-				details = append(details, detail)
-			}
-
 			return providerPoolMsg{providers: details}
 		}
 
@@ -2961,6 +2721,13 @@ func (m *tuiModel) openSearchModal(title string, header []string, items []modalS
 	m.input.Placeholder = "type to filter..."
 }
 
+func (m tuiModel) renderInput() string {
+	if m.modalInput && m.modalPrompt == "Key" {
+		m.input.EchoMode = textinput.EchoPassword
+		m.input.EchoCharacter = '•'
+	}
+	return m.input.View()
+}
 func (m *tuiModel) openInputModal(title string, lines []string, prompt string, onSubmit func(string) tea.Cmd) {
 	m.modal = true
 	m.modalTitle = title
@@ -3218,7 +2985,7 @@ func (m tuiModel) View() string {
 
 	// Input line — truncate to panel width so long text scrolls instead of overflowing
 	prompt := primary.Bold(true).Render("> ")
-	inputView := m.input.View()
+	inputView := m.renderInput()
 	inputLine := prompt + inputView
 
 	// Build chat column
@@ -3324,7 +3091,7 @@ func (m tuiModel) renderModal() string {
 	if m.modalInput {
 		contentLines = append(contentLines, dim.Render("│ ")+dim.Render(strings.Repeat("─", innerW))+dim.Render(" │"))
 		label := accent.Render("  " + m.modalPrompt + ": ")
-		inputView := m.input.View()
+		inputView := m.renderInput()
 		inputLine := label + inputView
 		inputW := lipgloss.Width(m.modalPrompt+": ") + 2 + lipgloss.Width(m.input.Value()) + 1
 		inputPad := innerW - inputW

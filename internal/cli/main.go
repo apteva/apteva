@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -168,15 +169,24 @@ Flags:`)
 
 	// Handle --remote flag
 	if *remote {
+		if !aptevaCfg.Remote {
+			aptevaCfg.APIKey = ""
+			aptevaCfg.ProjectID = ""
+		}
 		aptevaCfg.Remote = true
-		if *remoteURL != "" {
+		if *remoteURL != "" && *remoteURL != aptevaCfg.ServerURL {
+			aptevaCfg.APIKey = ""
+			aptevaCfg.ProjectID = ""
 			aptevaCfg.ServerURL = *remoteURL
 		}
 		if *remoteKey != "" {
+			if aptevaCfg.ServerURL == "" {
+				fmt.Fprintln(os.Stderr, "--remote-key requires a remote server URL")
+				os.Exit(1)
+			}
 			aptevaCfg.APIKey = *remoteKey
 		}
 		aptevaCfg.InstanceID = 0
-		saveAptevaConfig(aptevaCfg)
 	}
 
 	th, ok := themes[*themeName]
@@ -201,6 +211,11 @@ Flags:`)
 		srvAddr = fmt.Sprintf("localhost:%d", aptevaCfg.ServerPort)
 	}
 
+	// With --remote and no saved URL, the wizard supplies the address.
+	needRemoteURL := aptevaCfg.Remote && aptevaCfg.ServerURL == ""
+	if needRemoteURL {
+		aptevaCfg.APIKey = ""
+	}
 	client := newCoreClient(srvAddr)
 
 	// Clean orphaned WAL/SHM only if the DB file itself doesn't exist
@@ -234,7 +249,11 @@ Flags:`)
 		killProcessOnPort(aptevaCfg.ServerPort)
 	}
 
-	if err := client.health(); err != nil {
+	var healthErr error
+	if !needRemoteURL {
+		healthErr = client.health()
+	}
+	if err := healthErr; err != nil {
 		cliLog("MAIN", fmt.Sprintf("server not reachable: %v", err))
 		if aptevaCfg.Remote || *noSpawn {
 			fmt.Fprintf(os.Stderr, "cannot reach server at %s\n", srvAddr)
@@ -279,6 +298,7 @@ Flags:`)
 		//   2. Print it in our own banner below — but only when the
 		//      server reports needs_setup=true (no-op on a populated DB).
 		spawnSetupToken = "apt_" + randomHex(16)
+		client.setupToken = spawnSetupToken
 
 		serverEnv := []string{
 			"PORT=" + fmt.Sprintf("%d", aptevaCfg.ServerPort),
@@ -356,92 +376,51 @@ Flags:`)
 	copyDashboard()
 
 	// ── Phase 2: First-run setup + auth ──
-	// On first run (no API key, no instance), run setup wizard FIRST so we have
-	// the user's chosen email/password before trying to bootstrap auth.
-	firstRun := aptevaCfg.APIKey == "" && aptevaCfg.InstanceID == 0
 	needsAuth := aptevaCfg.APIKey == ""
-
-	// Verify existing API key still works
-	if !needsAuth {
-		client.apiKey = aptevaCfg.APIKey
-		if _, err := client.serverGet("/providers"); err != nil || func() bool {
-			req, _ := http.NewRequest("GET", client.apiBase()+"/providers", nil)
-			req.Header.Set("Authorization", "Bearer "+aptevaCfg.APIKey)
-			resp, err := client.client.Do(req)
-			if err != nil {
-				return true
-			}
-			resp.Body.Close()
-			return resp.StatusCode == 401
-		}() {
-			cliLog("MAIN", "existing API key invalid, re-bootstrapping")
-			needsAuth = true
-			aptevaCfg.APIKey = ""
-			aptevaCfg.InstanceID = 0
-			client.apiKey = ""
-			firstRun = true
+	exitSetup := func(err error) {
+		if serverProc != nil {
+			killProcGroup(serverProc, true)
+			_ = serverProc.Wait()
+			closeServerLog()
 		}
-	}
-
-	if firstRun && !aptevaCfg.Remote && (*tui || *setup) {
-		// First run, TUI/setup path: wizard collects email, password,
-		// provider, directive. Dashboard mode skips this — bootstrap
-		// uses default credentials and the user finishes setup in the
-		// browser.
-		cliLog("MAIN", "first run: launching setup wizard")
-		if err := runSetup(client, &aptevaCfg); err != nil {
-			fmt.Fprintf(os.Stderr, "%v\n", err)
+		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, errSetupCancelled) {
 			os.Exit(0)
 		}
-		saveAptevaConfig(aptevaCfg)
-		needsAuth = aptevaCfg.APIKey == "" // setup may have created auth already
+		os.Exit(1)
 	}
 
-	if needsAuth {
-		if aptevaCfg.Remote {
-			cliLog("MAIN", "remote mode needs auth, running setup")
-			if err := runSetup(client, &aptevaCfg); err != nil {
-				fmt.Fprintf(os.Stderr, "%v\n", err)
-				os.Exit(0)
-			}
-			saveAptevaConfig(aptevaCfg)
-			client.apiKey = aptevaCfg.APIKey
-		} else if !*tui {
-			// Dashboard mode: don't auto-create any user. The server
-			// runs with APTEVA_REGISTRATION=setup, so the first browser
-			// registration becomes the admin and locks the rest. The
-			// CLI doesn't need an API key for dashboard mode (instance
-			// management lives in the browser); leave aptevaCfg.APIKey
-			// empty and skip the rest of this block.
-			cliLog("MAIN", "dashboard mode: skipping local auth bootstrap; user registers in browser")
+	// Validate the saved key against an authenticated account endpoint. A
+	// server outage must never erase the saved configuration.
+	if !needsAuth {
+		client.apiKey = aptevaCfg.APIKey
+		user, err := client.currentUser()
+		if statusIs(err, http.StatusUnauthorized) {
+			aptevaCfg.APIKey, client.apiKey = "", ""
+			aptevaCfg.InstanceID, aptevaCfg.UserID = 0, 0
+			aptevaCfg.ProjectID = ""
+			needsAuth = true
+		} else if err != nil {
+			exitSetup(fmt.Errorf("cannot verify account: %w", err))
 		} else {
-			cliLog("MAIN", "bootstrapping local auth")
-			apiKey, userID, err := bootstrapLocalAuth(client, aptevaCfg)
-			if err != nil {
-				cliLog("MAIN", fmt.Sprintf("auth bootstrap failed: %v", err))
-				fmt.Fprintf(os.Stderr, "auth setup failed: %v\n", err)
-				os.Exit(1)
-			}
-			aptevaCfg.APIKey = apiKey
-			aptevaCfg.UserID = userID
-			saveAptevaConfig(aptevaCfg)
-			cliLog("MAIN", fmt.Sprintf("auth bootstrapped: userID=%d keyPrefix=%s", userID, apiKey[:min(11, len(apiKey))]))
+			aptevaCfg.UserID = user
+		}
+	}
+
+	// Dashboard users register in the browser. Run the terminal wizard at
+	// most once even when --setup is explicit on a first launch.
+	ranSetup := *setup || (aptevaCfg.Remote && needsAuth) || (*tui && !aptevaCfg.Remote && (needsAuth || aptevaCfg.InstanceID == 0))
+	if ranSetup {
+		if err := runSetup(client, &aptevaCfg); err != nil {
+			exitSetup(err)
+		}
+	}
+	if ranSetup || *remote {
+		if err := saveAptevaConfig(aptevaCfg); err != nil {
+			exitSetup(fmt.Errorf("save CLI configuration: %w", err))
 		}
 	}
 	client.apiKey = aptevaCfg.APIKey
-
-	// ── Phase 3: Setup wizard (re-run if --setup or missing instance) ──
-	cliLog("MAIN", fmt.Sprintf("phase 3: setup check (instanceID=%d, forceSetup=%v)", aptevaCfg.InstanceID, *setup))
-	if *setup || (*tui && !firstRun && aptevaCfg.InstanceID == 0) {
-		// Wizard runs explicitly via --setup, or on TUI launch when the
-		// user has an account but no instance to chat with.
-		cliLog("MAIN", "running setup wizard")
-		if err := runSetup(client, &aptevaCfg); err != nil {
-			fmt.Fprintf(os.Stderr, "%v\n", err)
-			os.Exit(0)
-		}
-		saveAptevaConfig(aptevaCfg)
-	}
 
 	// ── Phase 4: Pick + start the instance ──
 	cliLog("MAIN", fmt.Sprintf("phase 4: instance selection (saved=%d, tui=%v)", aptevaCfg.InstanceID, *tui))
@@ -468,12 +447,14 @@ Flags:`)
 			// Run the setup wizard to create a new instance.
 			cliLog("MAIN", "picker: user chose to create new instance")
 			if err := runSetup(client, &aptevaCfg); err != nil {
-				fmt.Fprintf(os.Stderr, "%v\n", err)
-				os.Exit(1)
+				exitSetup(err)
 			}
-			saveAptevaConfig(aptevaCfg)
+			if err := saveAptevaConfig(aptevaCfg); err != nil {
+				exitSetup(err)
+			}
 		} else if sel != nil {
 			cliLog("MAIN", fmt.Sprintf("picker: selected instance %d (%q)", sel.id, sel.name))
+			aptevaCfg.ProjectID = sel.projectID
 			persistInstanceID(&aptevaCfg, sel.id)
 		}
 
@@ -550,7 +531,7 @@ Flags:`)
 
 	if !*tui {
 		// Dashboard mode — print URL banner, open the browser, block.
-		dashURL := "http://" + srvAddr
+		dashURL := client.base
 		fmt.Fprintf(os.Stderr, "\n  Apteva is running.\n\n")
 		fmt.Fprintf(os.Stderr, "    Dashboard:  %s\n", dashURL)
 
@@ -583,9 +564,6 @@ Flags:`)
 			// Locked-mode server, no saved API key — the user signs in
 			// with an existing account.
 			fmt.Fprintf(os.Stderr, "    Open the dashboard and sign in with your account.\n")
-		}
-		if aptevaCfg.APIKey != "" {
-			fmt.Fprintf(os.Stderr, "    API key:    %s\n", aptevaCfg.APIKey)
 		}
 		fmt.Fprintf(os.Stderr, "    Server log: %s\n", filepath.Join(aptevaDir(), "server.log"))
 		fmt.Fprintf(os.Stderr, "\n  Press Ctrl+C to stop. Re-run with --tui for the chat terminal.\n\n")
@@ -631,86 +609,6 @@ Flags:`)
 		os.Exit(1)
 	}
 	cleanupTUI()
-}
-
-// bootstrapLocalAuth registers the local user and creates an API key.
-// Uses stored email/password from setup, or defaults.
-func bootstrapLocalAuth(client *coreClient, cfg AptevaConfig) (apiKey string, userID int64, err error) {
-	cliLog("AUTH", "bootstrapping local auth")
-	email := cfg.AccountEmail
-	password := cfg.AccountPassword
-	if email == "" {
-		email = "admin"
-	}
-	if password == "" {
-		password = "admin1234" // must be 8+ chars
-	}
-
-	// Register (may fail if already exists — that's fine)
-	cliLog("AUTH", fmt.Sprintf("registering: %s", email))
-	regBody, _ := json.Marshal(map[string]string{"email": email, "password": password})
-	regResp, regErr := client.client.Post(client.apiBase()+"/auth/register", "application/json", bytes.NewReader(regBody))
-	if regErr != nil {
-		cliLog("AUTH", fmt.Sprintf("register error: %v", regErr))
-	} else {
-		cliLog("AUTH", fmt.Sprintf("register status: %d", regResp.StatusCode))
-		regResp.Body.Close()
-	}
-
-	// Login
-	cliLog("AUTH", "logging in")
-	resp, err := client.client.Post(client.apiBase()+"/auth/login", "application/json", bytes.NewReader(regBody))
-	if err != nil {
-		return "", 0, fmt.Errorf("login: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Read body for debugging
-	respBody, _ := io.ReadAll(resp.Body)
-	cliLog("AUTH", fmt.Sprintf("login response: status=%d body=%s", resp.StatusCode, string(respBody)))
-
-	if resp.StatusCode != 200 {
-		return "", 0, fmt.Errorf("login failed (HTTP %d): %s", resp.StatusCode, string(respBody))
-	}
-
-	var loginResult struct {
-		UserID int64 `json:"user_id"`
-	}
-	json.Unmarshal(respBody, &loginResult)
-
-	// Get session cookie
-	var sessionCookie string
-	for _, c := range resp.Cookies() {
-		cliLog("AUTH", fmt.Sprintf("cookie: %s=%s", c.Name, c.Value[:min(10, len(c.Value))]))
-		if c.Name == "session" {
-			sessionCookie = c.Value
-		}
-	}
-	if sessionCookie == "" {
-		cliLog("AUTH", fmt.Sprintf("no session cookie in response, headers: %v", resp.Header))
-		return "", 0, fmt.Errorf("no session cookie (login status=%d, user=%d)", resp.StatusCode, loginResult.UserID)
-	}
-
-	// Create API key
-	keyBody, _ := json.Marshal(map[string]string{"name": "cli"})
-	keyReq, _ := http.NewRequest("POST", client.apiBase()+"/auth/keys", bytes.NewReader(keyBody))
-	keyReq.Header.Set("Content-Type", "application/json")
-	keyReq.AddCookie(&http.Cookie{Name: "session", Value: sessionCookie})
-	keyResp, err := client.client.Do(keyReq)
-	if err != nil {
-		return "", 0, fmt.Errorf("create key: %w", err)
-	}
-	defer keyResp.Body.Close()
-
-	var keyResult struct {
-		Key string `json:"key"`
-	}
-	json.NewDecoder(keyResp.Body).Decode(&keyResult)
-	if keyResult.Key == "" {
-		return "", 0, fmt.Errorf("no API key returned")
-	}
-
-	return keyResult.Key, loginResult.UserID, nil
 }
 
 func randomHex(n int) string {
