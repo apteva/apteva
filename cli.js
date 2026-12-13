@@ -12,10 +12,8 @@
 //      by re-running `apteva` actually picks up the new version
 //      (vs running the stale __dirname copy from npm's install).
 //
-//   2. __dirname/apteva — the defensive copy install.js drops into
-//      npm's package install dir. Fallback for environments where
-//      ~/.apteva can't host symlinks (CI, restricted containers,
-//      Windows without elevated privileges).
+//   2. A verified, complete fallback set in the package's .native/ directory.
+//      Never mix an incomplete installation with another version.
 //
 // APTEVA_SERVER_BIN / APTEVA_CORE_BIN propagate to the Go process
 // so its findServerBinary / findCoreBinary helpers prefer the
@@ -26,39 +24,25 @@ const path = require("path");
 const fs = require("fs");
 const { spawnSync } = require("child_process");
 
-const ext = os.platform() === "win32" ? ".exe" : "";
-const DIR = __dirname;
-const APTEVA_HOME = process.env.APTEVA_HOME || path.join(os.homedir(), ".apteva");
-const SYMLINKED_BIN_DIR = path.join(APTEVA_HOME, "bin");
-
-function resolveBin(name) {
-  const linked = path.join(SYMLINKED_BIN_DIR, `${name}${ext}`);
-  // Use the symlink path even if the target is missing — when
-  // present, it's the canonical "active version" pointer that
-  // `apteva update` rewrites. fs.existsSync follows symlinks, so
-  // we get a positive hit only when the entire chain resolves.
-  if (fs.existsSync(linked)) return linked;
-  // Fallback: the per-package copy install.js dropped here.
-  const local = path.join(DIR, `${name}${ext}`);
-  if (fs.existsSync(local)) return local;
-  return null;
-}
-
-const aptevaBin = resolveBin("apteva");
-const serverBin = resolveBin("apteva-server");
-const coreBin = resolveBin("apteva-core");
-
-if (!aptevaBin) {
-  console.error("apteva: binary not found — symlinks at ~/.apteva/bin/ and the npm install dir are both empty.");
-  console.error("Try: npm install -g apteva");
+const home = process.env.APTEVA_HOME || path.join(os.homedir(), ".apteva");
+const required = ["apteva", "apteva-server", "apteva-core", "apteva-mcp-runner"];
+const dir = [path.join(home, "bin"), path.join(__dirname, ".native")].find(root =>
+  required.every(name => {
+    try {
+      const file = path.join(root, name);
+      fs.accessSync(file, fs.constants.X_OK);
+      const stat = fs.statSync(file);
+      return stat.isFile() && stat.size > 0;
+    } catch { return false; }
+  })
+);
+if (!dir) {
+  console.error("apteva: incomplete installation. Reinstall the apteva package to repair it.");
   process.exit(1);
 }
-if (!serverBin) {
-  console.error(`apteva: warning - server binary not found`);
-}
-if (!coreBin) {
-  console.error(`apteva: warning - core binary not found`);
-}
+const aptevaBin = path.join(dir, "apteva");
+const serverBin = path.join(dir, "apteva-server");
+const coreBin = path.join(dir, "apteva-core");
 
 const result = spawnSync(aptevaBin, process.argv.slice(2), {
   stdio: "inherit",

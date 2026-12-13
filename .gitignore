@@ -6,3 +6,6 @@ bin/
 *.exe
 dist/
 _download.tar.gz
+
+/.native/
+/release-manifest.json
