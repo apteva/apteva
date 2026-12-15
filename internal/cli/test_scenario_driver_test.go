@@ -26,7 +26,7 @@ func TestScenarioDriverExitAndRedaction(t *testing.T) {
 	for _, failure := range []string{"0", "1"} {
 		t.Run(failure, func(t *testing.T) {
 			t.Setenv("APTEVA_TEST_DRIVER_FAIL", failure)
-			d, err := startScenarioDriver(context.Background(), []string{os.Args[0], "-test.run=^TestScenarioDriverProcess$"}, t.TempDir(), &testServer{addr: "localhost:1", apiKey: "secret-driver-test"}, 3, "app", nil, []int64{4})
+			d, err := startScenarioDriver(context.Background(), []string{os.Args[0], "-test.run=^TestScenarioDriverProcess$"}, t.TempDir(), &testServer{addr: "localhost:1", apiKey: "secret-driver-test"}, 3, "app", nil, []int64{4}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -47,7 +47,7 @@ func TestScenarioDriverCancellation(t *testing.T) {
 	t.Setenv("APTEVA_TEST_DRIVER_BLOCK", "1")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	d, err := startScenarioDriver(ctx, []string{os.Args[0], "-test.run=^TestScenarioDriverProcess$"}, t.TempDir(), &testServer{addr: "localhost:1"}, 3, "app", nil, []int64{4})
+	d, err := startScenarioDriver(ctx, []string{os.Args[0], "-test.run=^TestScenarioDriverProcess$"}, t.TempDir(), &testServer{addr: "localhost:1"}, 3, "app", nil, []int64{4}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,51 @@
+name: scheduled-task-once
+description: Observe a single scheduled task through a quiet period after completion.
+timeout: 12m
+max_iterations: 24
+simulation:
+  mode: accelerated
+  speed: 8
+  horizon: 8m
+  intervals:
+    follow_up: 2m
+setup:
+  mode: autonomous
+  initial_wake:
+    after: 2m
+  seed_mcp_calls:
+    - app: tasks
+      tool: create
+      thread_id: main
+      args:
+        title: Scheduled inventory check
+        description: Record the result locally once.
+        idempotency_key: inventory-${APTEVA_TEST_AGENT_ID}
+        assigned_thread_id: main
+        schedule:
+          kind: once
+          at: ${APTEVA_TEST_WAKE_AT}
+directive: |
+  One inventory check was scheduled for ${APTEVA_TEST_WAKE_AT}.
+  On wake, inspect the task and complete it once with result "INVENTORY CHECKED".
+  If both a timer and a task event arrive, they refer to the same check.
+  Do not create any more tasks. After completing the check, use pace to wake
+  after ${APTEVA_TEST_INTERVAL_FOLLOW_UP} and confirm the result with tasks_list.
+  Then wait for events. Keep all work in the local Tasks app.
+assert:
+  - tool_called_with:
+      tool: tasks_complete
+      success: true
+      count: 1
+      args:
+        result: INVENTORY CHECKED
+  - tool_called_with:
+      tool: tasks_list
+      success: true
+  - tool_not_called: tasks_create
+  - http: GET /api/apps/tasks/tasks?agent_id=${APTEVA_TEST_AGENT_ID}
+    expect_field_at: tasks.0.state
+    expect_field_eq: completed
+budget:
+  scope: project
+  total_tokens: 300000
+  cost_usd: 2

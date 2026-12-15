@@ -217,6 +217,11 @@ func topologyRelay(node *topologyNodeRuntime, appName, projectID string, spawnab
 
 func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (res ScenarioResult) {
 	res = ScenarioResult{Name: s.Name, BudgetOK: true}
+	plan, planErr := prepareSimulation(&s, opts)
+	if planErr != nil {
+		res.Error = planErr.Error()
+		return res
+	}
 	started := time.Now()
 	defer func() { res.ElapsedMs = time.Since(started).Milliseconds() }()
 
@@ -550,6 +555,7 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 	defer ticker.Stop()
 	stopReason := ""
 	var stableSince time.Time
+	clockStart := time.Now()
 	var settleFor time.Duration
 	if s.SettleFor != "" {
 		parsed, err := time.ParseDuration(s.SettleFor)
@@ -563,8 +569,13 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 		select {
 		case <-ticker.C:
 			for _, agent := range runtime.Agents {
-				events, fetchErr := fetchStoredTelemetry(agent.Server, agent.Instance.ID, started.Add(-time.Second))
+				events, fetchErr := fetchStoredTelemetryContext(ctx, agent.Server, agent.Instance.ID, started.Add(-time.Second))
 				if fetchErr != nil {
+					if plan.env != nil {
+						res.Error = fetchErr.Error()
+						stopReason = "usage unavailable"
+						break
+					}
 					continue
 				}
 				for _, event := range events {
@@ -574,7 +585,22 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 					}
 				}
 			}
-			if probeTopologyAsserts(runtime, assertions, &res) {
+			if stopReason != "" {
+				break
+			}
+			if ctx.Err() != nil {
+				stopReason = "timeout"
+				break
+			}
+			if !withinTestBudget(s.Budget, opts, &res) {
+				stopReason = "budget exceeded"
+				break
+			}
+			if plan.completion == "horizon" {
+				if plan.ready(time.Since(clockStart), 0) {
+					stopReason = "horizon reached"
+				}
+			} else if probeTopologyAsserts(runtime, assertions, &res) {
 				if stableSince.IsZero() {
 					stableSince = time.Now()
 				}
@@ -594,8 +620,12 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 
 	res.ElapsedMs = time.Since(started).Milliseconds()
 	res.Asserts = runTopologyAsserts(runtime, assertions, &res)
-	res.BudgetOK = checkBudget(s.Budget, res.Tokens, res.CostUSD)
-	res.OK = stopReason == "asserts passed" && res.Error == "" && res.BudgetOK
+	res.StopReason = stopReason
+	if plan.env != nil {
+		res.Timing = plan.report(time.Since(clockStart), nil)
+	}
+	res.BudgetOK = withinTestBudget(s.Budget, opts, &res)
+	res.OK = (stopReason == "asserts passed" || stopReason == "horizon reached") && res.Error == "" && res.BudgetOK
 	for _, assertion := range res.Asserts {
 		if !assertion.OK {
 			res.OK = false

@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 // scenarioDriver is a client workflow, not another server/agent harness. It
@@ -23,7 +22,7 @@ type scenarioDriver struct {
 	stop   sync.Once
 }
 
-func startScenarioDriver(ctx context.Context, argv []string, dir string, server *testServer, installID int64, app string, deps []depBundle, agents []int64) (*scenarioDriver, error) {
+func startScenarioDriver(ctx context.Context, argv []string, dir string, server *testServer, installID int64, app string, deps []depBundle, agents []int64, timing map[string]string) (*scenarioDriver, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return nil, fmt.Errorf("empty driver command")
 	}
@@ -43,6 +42,9 @@ func startScenarioDriver(ctx context.Context, argv []string, dir string, server 
 		"APTEVA_TEST_INSTALL_ID="+strconv.FormatInt(installID, 10),
 		"APTEVA_TEST_INSTALLS="+string(installsJSON),
 		"APTEVA_TEST_AGENT_IDS="+string(agentsJSON))
+	for name, v := range timing {
+		d.cmd.Env = append(d.cmd.Env, name+"="+v)
+	}
 	d.cmd.Stdout = &d.output
 	d.cmd.Stderr = &d.output
 	setProcGroup(d.cmd)
@@ -83,15 +85,4 @@ func scenarioInstallIDs(primary int64, deps []depBundle) []int64 {
 		ids = append(ids, d.installID)
 	}
 	return ids
-}
-func fetchScenarioTelemetry(server *testServer, agents []int64, since time.Time) ([]telemetryEvent, error) {
-	var all []telemetryEvent
-	for _, id := range agents {
-		rows, err := fetchStoredTelemetry(server, id, since)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, rows...)
-	}
-	return all, nil
 }

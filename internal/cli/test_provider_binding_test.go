@@ -278,3 +278,23 @@ func TestExtraProviderModelIsSetOnItsConnection(t *testing.T) {
 		t.Fatalf("patched = %v", patched)
 	}
 }
+
+// OpenCode Go is now connection-backed even when its credential comes from env.
+func TestProvisionSpawnedTestProviderOpenCodeConnection(t *testing.T) {
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Slug        string            `json:"app_slug"`
+			Project     string            `json:"project_id"`
+			Credentials map[string]string `json:"credentials"`
+		}
+		if r.Method != "POST" || r.URL.Path != "/api/connections" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Slug != "opencode-go" || body.Project != "p1" || body.Credentials["api_key"] != "fixture" {
+			t.Error("wrong OpenCode Go connection")
+		}
+		w.WriteHeader(200)
+	}))
+	defer host.Close()
+	server := &testServer{addr: strings.TrimPrefix(host.URL, "http://"), apiKey: "k", projectID: "p1"}
+	if err := provisionSpawnedTestProvider(server, "opencode-go", []string{"OPENCODE_GO_API_KEY=fixture"}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -66,13 +66,16 @@ import (
 )
 
 type testOpts struct {
-	ctx          context.Context
-	target       string
-	serverAddr   string // empty = auto-spawn
-	serverAPIKey string // existing-server owner auth; never logged
-	projectID    string
-	provider     string
-	model        string
+	timeMode, horizon string
+	speed             float64
+	spentUSD          float64
+	ctx               context.Context
+	target            string
+	serverAddr        string // empty = auto-spawn
+	serverAPIKey      string // existing-server owner auth; never logged
+	projectID         string
+	provider          string
+	model             string
 	// extraProviders join the agents' pool without becoming their default, for
 	// scenarios that test work deliberately running on another provider.
 	extraProviders []string
@@ -85,20 +88,24 @@ type testOpts struct {
 }
 
 type Scenario struct {
-	Name             string         `yaml:"name"`
-	Description      string         `yaml:"description"`
-	Timeout          string         `yaml:"timeout"`            // duration string, default 90s
-	SettleFor        string         `yaml:"settle_for"`         // assertions must remain true for this duration
-	MaxIterations    int            `yaml:"max_iterations"`     // default 10
-	Runs             int            `yaml:"runs"`               // default 1
-	RequiredPassRate float64        `yaml:"required_pass_rate"` // default 1.0
-	Setup            ScenarioSetup  `yaml:"setup"`
-	Directive        string         `yaml:"directive"`
-	Prompt           string         `yaml:"prompt"` // user input for event, thread, or conversation interactions
-	Assert           []AssertClause `yaml:"assert"`
-	OutcomeAssert    []AssertClause `yaml:"outcome_assert"`
-	TrajectoryAssert []AssertClause `yaml:"trajectory_assert"`
-	Budget           Budget         `yaml:"budget"`
+	Operator         *OperatorSpec   `yaml:"operator,omitempty"`
+	Simulation       SimulationSpec  `yaml:"simulation,omitempty"`
+	Completion       CompletionSpec  `yaml:"completion,omitempty"`
+	Timeline         []TimelineEvent `yaml:"timeline,omitempty"`
+	Name             string          `yaml:"name"`
+	Description      string          `yaml:"description"`
+	Timeout          string          `yaml:"timeout"`            // duration string, default 90s
+	SettleFor        string          `yaml:"settle_for"`         // assertions must remain true for this duration
+	MaxIterations    int             `yaml:"max_iterations"`     // default 10
+	Runs             int             `yaml:"runs"`               // default 1
+	RequiredPassRate float64         `yaml:"required_pass_rate"` // default 1.0
+	Setup            ScenarioSetup   `yaml:"setup"`
+	Directive        string          `yaml:"directive"`
+	Prompt           string          `yaml:"prompt"` // user input for event, thread, or conversation interactions
+	Assert           []AssertClause  `yaml:"assert"`
+	OutcomeAssert    []AssertClause  `yaml:"outcome_assert"`
+	TrajectoryAssert []AssertClause  `yaml:"trajectory_assert"`
+	Budget           Budget          `yaml:"budget"`
 
 	// SourceDir — directory the YAML was read from. Used to resolve
 	// relative paths in setup.fixtures.file. Set by readScenario, not
@@ -270,6 +277,7 @@ type ToolCallAssertion struct {
 }
 
 type Budget struct {
+	Scope            string  `yaml:"scope,omitempty"`
 	PromptTokens     int     `yaml:"prompt_tokens"`
 	CompletionTokens int     `yaml:"completion_tokens"`
 	TotalTokens      int     `yaml:"total_tokens"` // alias
@@ -277,6 +285,12 @@ type Budget struct {
 }
 
 type ScenarioResult struct {
+	Operator              *operatorSummary `json:"operator,omitempty"`
+	Timing                *TimingResult    `json:"timing,omitempty"`
+	StopReason            string           `json:"stop_reason,omitempty"`
+	UsageScope            string           `json:"usage_scope,omitempty"`
+	UsageAgents           []int64          `json:"usage_agent_ids,omitempty"`
+	prices                map[string]float64
 	Name                  string              `json:"scenario"`
 	OK                    bool                `json:"ok"`
 	ElapsedMs             int64               `json:"elapsed_ms"`
@@ -306,6 +320,7 @@ type ScenarioResult struct {
 }
 
 type ToolCallResult struct {
+	InstanceID          int64             `json:"instance_id,omitempty"`
 	Node                string            `json:"node,omitempty"`
 	Agent               string            `json:"agent,omitempty"`
 	ID                  string            `json:"id,omitempty"`
@@ -357,9 +372,31 @@ func cmdTest(args []string) int {
 	jsonOut := fs.Bool("json", false, "emit machine-readable results to stdout")
 	tierFlag := fs.String("tier", "3", "test tier(s): 1, 2, 3, all, or a comma-separated list (default: 3)")
 	profile := fs.String("profile", "", "Tier 2 profile (for example: live-carrier)")
+	timeMode := fs.String("time", "", "Tier 3 scenario time: realtime or accelerated")
+	speed := fs.Float64("speed", 0, "scenario interval divisor for accelerated mode (>1)")
+	planOnly := fs.Bool("plan", false, "preview Tier 3 timing without starting a server, agents or drivers")
+	horizon := fs.String("horizon", "", "run through this scenario duration (e.g. 4h or 30d)")
+	// Accept both 'test path --flags' and 'test --flags path'. Never
+	// silently discard trailing flags after the first positional argument.
+	if len(args) > 1 && !strings.HasPrefix(args[0], "-") {
+		args = append(append([]string{}, args[1:]...), args[0])
+	}
 	fs.Parse(args)
+	invalidTiming := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "speed":
+			invalidTiming = invalidTiming || *speed <= 1
+		case "time", "horizon":
+			invalidTiming = invalidTiming || f.Value.String() == ""
+		}
+	})
+	if invalidTiming {
+		fmt.Fprintln(os.Stderr, "time and horizon must be nonempty and --speed must be greater than 1")
+		return 2
+	}
 
-	if fs.NArg() == 0 {
+	if fs.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: apteva test [flags] <app-dir-or-scenarios-dir-or-file>")
 		fs.Usage()
 		return 2
@@ -368,6 +405,14 @@ func cmdTest(args []string) int {
 	tiers, err := parseTestTiers(*tierFlag)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "test tiers: %v\n", err)
+		return 2
+	}
+	if *planOnly && (tiers[1] || tiers[2]) {
+		fmt.Fprintln(os.Stderr, "--plan requires only Tier 3")
+		return 2
+	}
+	if !tiers[3] && (*timeMode != "" || *horizon != "" || *speed != 0) {
+		fmt.Fprintln(os.Stderr, "time controls require Tier 3")
 		return 2
 	}
 	if strings.TrimSpace(*profile) != "" && !tiers[2] {
@@ -386,6 +431,7 @@ func cmdTest(args []string) int {
 	}
 
 	opts := testOpts{
+		timeMode: *timeMode, speed: *speed, horizon: *horizon,
 		ctx:            ctx,
 		target:         target,
 		serverAddr:     *serverAddr,
@@ -430,6 +476,37 @@ func cmdTest(args []string) int {
 		return 2
 	}
 
+	var previews []simulationPreview
+	for _, scenario := range scenarios {
+		check, err := cloneScenario(scenario)
+		if err == nil {
+			var plan simulationPlan
+			plan, err = prepareSimulation(&check, opts)
+			if err == nil {
+				if *planOnly {
+					previews = append(previews, plan.preview(check, opts))
+				} else if plan.speed > 1 {
+					fmt.Fprintf(os.Stderr, "  %s: ×%g applies to scenario timings only. Drivers and apps must consume scaled intervals.\n", check.Name, plan.speed)
+				}
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "scenario %s: %v\n", scenario.Name, err)
+			return 2
+		}
+	}
+	if *planOnly {
+		encoder := json.NewEncoder(os.Stdout)
+		if !*jsonOut {
+			encoder.SetIndent("", "  ")
+		}
+		if err := encoder.Encode(previews); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	opts.serverAPIKey = resolveTestServerAPIKey(*serverAddr)
 	server, err := bootstrapServer(&opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bootstrap: %v\n", err)
@@ -442,6 +519,7 @@ func cmdTest(args []string) int {
 	allOK := nativeOK
 	for _, s := range scenarios {
 		fmt.Fprintf(os.Stderr, "▶ %s\n", s.Name)
+		opts.spentUSD = cumulativeCost
 		res := runScenarioEvaluation(server, s, opts)
 		results = append(results, res)
 		printSummary(os.Stderr, res, opts.verbose)
@@ -518,6 +596,10 @@ func runScenarioEvaluation(server *testServer, s Scenario, opts testOpts) Scenar
 			attempt.ArtifactsDir = writeFailureArtifacts(opts, server, s, attempt)
 		}
 		attempts = append(attempts, attempt)
+		opts.spentUSD += attempt.CostUSD
+		if (opts.maxBudgetUSD > 0 && opts.spentUSD > opts.maxBudgetUSD) || (opts.ctx != nil && opts.ctx.Err() != nil) {
+			break
+		}
 		if runs > 1 {
 			printSummary(os.Stderr, attempt, opts.verbose)
 		}
@@ -549,8 +631,12 @@ func runScenarioEvaluation(server *testServer, s Scenario, opts testOpts) Scenar
 		}
 	}
 	aggregate.PassRate = float64(aggregate.PassCount) / float64(runs)
-	aggregate.OK = aggregate.PassRate >= required
-	if !aggregate.OK {
+	aggregate.OK = len(attempts) == runs && aggregate.PassRate >= required && aggregate.BudgetOK
+	if !aggregate.BudgetOK {
+		aggregate.Error = "budget exceeded during repeated scenario"
+	} else if len(attempts) < runs {
+		aggregate.Error = "scenario attempts interrupted"
+	} else if !aggregate.OK {
 		aggregate.Error = fmt.Sprintf("pass rate %.0f%% is below required %.0f%%", aggregate.PassRate*100, required*100)
 	}
 	return aggregate
@@ -647,6 +733,9 @@ func readScenario(path string) (Scenario, error) {
 	if err := yaml.Unmarshal(body, &s); err != nil {
 		return Scenario{}, err
 	}
+	if err := validateTimingFields(body); err != nil {
+		return Scenario{}, err
+	}
 	if s.Name == "" {
 		s.Name = strings.TrimSuffix(filepath.Base(path), ".yaml")
 	}
@@ -722,6 +811,11 @@ func expandScenarioRuntime(s *Scenario, values map[string]string) {
 func replaceScenarioValues(s *Scenario, replace func(string) string) {
 	s.Directive = replace(s.Directive)
 	s.Prompt = replace(s.Prompt)
+	for i := range s.Timeline {
+		if s.Timeline[i].Args != nil {
+			s.Timeline[i].Args = replaceStringValues(s.Timeline[i].Args, replace).(map[string]any)
+		}
+	}
 	for i := range s.Setup.Topology.Nodes {
 		node := &s.Setup.Topology.Nodes[i]
 		node.ID = replace(node.ID)
@@ -1512,6 +1606,11 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		return runTopologyScenario(server, s, opts)
 	}
 	res = ScenarioResult{Name: s.Name, BudgetOK: true}
+	plan, err := prepareSimulation(&s, opts)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
 	start := time.Now()
 	// Named return so the deferred elapsed-time write actually
 	// reaches the caller. Closures over a value-type local don't
@@ -1693,6 +1792,13 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		return res
 	}
 
+	for _, entry := range s.Timeline {
+		if sidecarsByApp[entry.App] == "" {
+			res.Error = "no local timeline sidecar for " + entry.App
+			return res
+		}
+	}
+
 	// Create + start the agent. Pass the CRM sidecar's /mcp endpoint
 	// as a system MCP server in the instance config so the agent's
 	// tool list includes the CRM's tools. We also disable the
@@ -1752,6 +1858,7 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
+	usageStart := time.Now()
 	// Start the agent FIRST — the events endpoint refuses with
 	// "instance not running" until status flips to running, so
 	// hooking up SSE before /start gives a closed reader.
@@ -1786,10 +1893,18 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		}
 		agentIDs = append(agentIDs, peer.ID)
 	}
+	clockStart := time.Now()
+	usage := newScenarioUsage(server, agentIDs, usageStart, &res, s.Budget.Scope, plan.env != nil && opts.projectID == "")
+	if plan.operator != nil {
+		op := &scenarioOperator{policy: plan.operator, start: clockStart, speed: plan.speed, records: map[string]*operatorRecord{}}
+		endpoint, closeOperator := op.serve()
+		plan.env["APTEVA_TEST_OPERATOR_URL"] = endpoint
+		defer func() { closeOperator(); res.Operator = op.summary() }()
+	}
 	var driver *scenarioDriver
 	if len(s.Setup.Driver) > 0 {
 		var err error
-		driver, err = startScenarioDriver(ctx, s.Setup.Driver, s.SourceDir, server, installed.InstallID, appName, deps, agentIDs)
+		driver, err = startScenarioDriver(ctx, s.Setup.Driver, s.SourceDir, server, installed.InstallID, appName, deps, agentIDs, plan.env)
 		if err != nil {
 			res.Error = "start scenario driver: " + err.Error()
 			return res
@@ -1835,20 +1950,30 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	}
 	assertions := scenarioAssertions(s)
 
-	// Wait for the asserts to pass (early-stop) OR max_iterations OR
-	// timeout. We deliberately don't trust the agent's `paused` flag
-	// as a "done" signal — autonomous agents loop forever; only the
-	// asserts can tell us the task is actually complete.
-	//
-	// Three signals drive the early-stop:
-	//   1. Background ticker every 500ms — catches outcomes in
-	//      asserts that aren't tool-driven (e.g. timeouts).
-	//   2. After every `tool.result` event — the most likely moment
-	//      the task just finished. Probes immediately, no 500ms
-	//      wait. This is the win for "agent did 3 tools and stopped"
-	//      scenarios: we exit ~0.5s after the final tool, not ~2s.
-	//   3. max_iterations hit OR timeout deadline.
-	deadline := time.Now().Add(timeout)
+	// The driver and pending timeline entries gate normal completion. With
+	// a horizon, evaluate final state only after the observation period.
+	// Budget, timeout and iteration safeguards remain active throughout.
+	deadline, _ := ctx.Deadline()
+	var delivered []string
+	var timer *time.Timer
+	var nextTick <-chan time.Time
+	scheduleNext := func() {
+		nextTick = nil
+		delay := plan.wallHorizon
+		if len(delivered) < len(plan.offsets) {
+			delay = plan.offsets[len(delivered)]
+		} else if delay == 0 || time.Since(clockStart) >= delay {
+			return
+		}
+		timer = time.NewTimer(time.Until(clockStart.Add(delay)))
+		nextTick = timer.C
+	}
+	scheduleNext()
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	settleFor := time.Duration(0)
 	if strings.TrimSpace(s.SettleFor) != "" {
 		parsed, parseErr := time.ParseDuration(s.SettleFor)
@@ -1876,10 +2001,20 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 				stopReason = res.Error
 				return
 			}
-			if len(assertions) == 0 {
+			if !plan.ready(time.Since(clockStart), len(delivered)) {
+				return
+			}
+			if plan.completion == "driver" || (len(assertions) == 0 && plan.completion != "horizon") {
 				stopReason = "driver passed"
 				return
 			}
+		}
+		if !plan.ready(time.Since(clockStart), len(delivered)) {
+			return
+		}
+		if plan.completion == "horizon" {
+			stopReason = "horizon reached"
+			return
 		}
 		if !probeAsserts(server, installed.InstallID, sidecarURL, conversationID, assertions, &res) {
 			assertsPassingSince = time.Time{}
@@ -1898,7 +2033,12 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		}
 	}
 	processTelemetry := func(ev telemetryEvent) {
-		if !acceptTelemetry(&res, ev, seenTelemetry) {
+		accepted := acceptTelemetry(&res, ev, seenTelemetry)
+		if !withinTestBudget(s.Budget, opts, &res) {
+			stopReason = "budget exceeded"
+			return
+		}
+		if !accepted {
 			return
 		}
 		if opts.verbose {
@@ -1911,18 +2051,34 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		if ev.Type == "tool.result" {
 			probeNow()
 		}
-		if scenarioIterationLimitReached(&res, maxIter) {
+		if stopReason == "" && scenarioIterationLimitReached(&res, maxIter) {
 			stopReason = fmt.Sprintf("max_iterations (%d) reached", maxIter)
 		}
 	}
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		select {
+		case <-nextTick:
+			if len(delivered) < len(s.Timeline) {
+				entry := s.Timeline[len(delivered)]
+				if err := deliverTimelineEvent(ctx, entry, sidecarsByApp, projectID); err != nil {
+					res.Error = fmt.Sprintf("timeline %s: %v", entry.Event, err)
+					stopReason = "timeline failed"
+					break
+				}
+				delivered = append(delivered, entry.Event)
+				if opts.verbose {
+					fmt.Fprintf(os.Stderr, "  · timeline %s at %s\n", entry.Event, entry.At)
+				}
+			}
+			scheduleNext()
+			probeNow()
 		case ev, ok := <-telemetry:
 			if !ok {
 				// SSE closed — keep going; we still have the assert poller.
 				telemetry = nil
 				continue
 			}
+			ev.InstanceID = inst.ID
 			processTelemetry(ev)
 		case err := <-errCh:
 			if opts.verbose {
@@ -1931,17 +2087,26 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		case <-assertPoll.C:
 			probeNow()
 		case <-telemetryPoll.C:
-			events, fetchErr := fetchScenarioTelemetry(server, agentIDs, start.Add(-time.Second))
+			events, fetchErr := usage.poll(ctx)
 			if fetchErr != nil {
+				if ctx.Err() != nil {
+					stopReason = "cancelled"
+					break
+				}
+				if usage.project || plan.env != nil {
+					res.Error = fetchErr.Error()
+					stopReason = "usage unavailable"
+				}
 				if opts.verbose {
 					fmt.Fprintf(os.Stderr, "  telemetry reconcile err: %v\n", fetchErr)
 				}
 				break
 			}
 			for _, ev := range events {
-				processTelemetry(ev)
-				if stopReason != "" {
-					break
+				if stopReason == "" {
+					processTelemetry(ev)
+				} else {
+					acceptTelemetry(&res, ev, seenTelemetry)
 				}
 			}
 		case <-ctx.Done():
@@ -1949,6 +2114,27 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		}
 		if stopReason != "" {
 			break
+		}
+	}
+	elapsed := time.Since(clockStart)
+	if stopReason == "" {
+		if ctx.Err() == context.Canceled {
+			stopReason = "cancelled"
+		} else {
+			stopReason = "timeout"
+		}
+	}
+	if stopReason == "cancelled" && ctx.Err() == context.DeadlineExceeded {
+		stopReason = "timeout"
+	}
+	stoppedEarly := stopReason == "budget exceeded" || stopReason == "timeout" || stopReason == "cancelled"
+	if stoppedEarly {
+		if res.Error == "" {
+			res.Error = "scenario " + stopReason
+		}
+		// Stop runner-owned agents before waiting for final reconciliation.
+		for _, id := range agentIDs {
+			_ = stopInstanceAPI(server, id)
 		}
 	}
 	if driver != nil {
@@ -1962,17 +2148,22 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		driver.Stop()
 		res.DriverOutput = driver.Output(server.apiKey)
 	}
-	if finalEvents, err := fetchScenarioTelemetry(server, agentIDs, start.Add(-time.Second)); err == nil {
+	if plan.env != nil {
+		res.Timing = plan.report(elapsed, delivered)
+	}
+	if finalEvents, err := usage.poll(context.Background()); err == nil {
 		for _, ev := range finalEvents {
 			acceptTelemetry(&res, ev, seenTelemetry)
 		}
+	} else if (usage.project || plan.env != nil) && res.Error == "" {
+		res.Error = "final usage: " + err.Error()
 	}
 	cancel()
-	if stopReason == "" {
-		stopReason = "timeout"
-	}
-	if stopReason == "cancelled" {
-		res.Error = "scenario cancelled"
+	res.StopReason = stopReason
+	if res.Error == "" && (!plan.ready(elapsed, len(delivered)) ||
+		(plan.completion == "horizon" && stopReason != "horizon reached") ||
+		(plan.completion == "driver" && stopReason != "driver passed")) {
+		res.Error = "scenario ended before completion: " + stopReason
 	}
 
 	// Check live runtime state before stopping: shutdown replaces /status with
@@ -1980,11 +2171,18 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	res.ElapsedMs = time.Since(start).Milliseconds()
 	res.Asserts = runAsserts(server, installed.InstallID, sidecarURL, conversationID, assertions, &res)
 
-	// Stop the agent so the next scenario starts clean.
-	_ = stopInstanceAPI(server, inst.ID)
+	// Stop only agents this runner owns, including peers.
+	if !stoppedEarly {
+		for _, id := range agentIDs {
+			_ = stopInstanceAPI(server, id)
+		}
+	}
 
 	// Budget check.
-	res.BudgetOK = checkBudget(s.Budget, res.Tokens, res.CostUSD)
+	res.BudgetOK = withinTestBudget(s.Budget, opts, &res)
+	if !res.BudgetOK {
+		res.StopReason = "budget exceeded"
+	}
 
 	// Confirm the agent actually ran on what was requested. Without this a
 	// scenario passes on whatever provider the server substituted, and the
@@ -2000,7 +2198,7 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 		}
 	}
 	if opts.verbose {
-		fmt.Fprintf(os.Stderr, "  stop_reason: %s\n", stopReason)
+		fmt.Fprintf(os.Stderr, "  stop_reason: %s\n", res.StopReason)
 	}
 	return res
 }
@@ -2099,19 +2297,36 @@ func appendUniqueString(values []string, value string) []string {
 // ─── Telemetry → result aggregation ────────────────────────────────
 
 type telemetryEvent struct {
-	Node     string         `json:"node,omitempty"`
-	Agent    string         `json:"agent,omitempty"`
-	Type     string         `json:"type"`
-	ThreadID string         `json:"thread_id,omitempty"`
-	Data     map[string]any `json:"data"`
+	ID         string         `json:"id,omitempty"`
+	InstanceID int64          `json:"instance_id,omitempty"`
+	Node       string         `json:"node,omitempty"`
+	Agent      string         `json:"agent,omitempty"`
+	Type       string         `json:"type"`
+	ThreadID   string         `json:"thread_id,omitempty"`
+	Data       map[string]any `json:"data"`
 }
 
 func acceptTelemetry(res *ScenarioResult, ev telemetryEvent, seen map[string]struct{}) bool {
-	raw, err := json.Marshal(ev)
-	if err == nil {
-		fingerprint := string(raw)
+	fingerprint := ""
+	if ev.ID != "" {
+		fingerprint = fmt.Sprintf("%s/%s/%d/%s", ev.Node, ev.Agent, ev.InstanceID, ev.ID)
+	} else if raw, err := json.Marshal(ev); err == nil {
+		fingerprint = string(raw)
+	}
+	if fingerprint != "" {
 		if _, duplicate := seen[fingerprint]; duplicate {
+			// Core SSE may arrive before the server adds pricing on ingestion.
+			if previous, ok := res.prices[fingerprint]; ok && eventCost(ev) > previous {
+				res.CostUSD += eventCost(ev) - previous
+				res.prices[fingerprint] = eventCost(ev)
+			}
 			return false
+		}
+		if ev.Type == "llm.done" || ev.Type == "realtime.usage" {
+			if res.prices == nil {
+				res.prices = map[string]float64{}
+			}
+			res.prices[fingerprint] = eventCost(ev)
 		}
 		seen[fingerprint] = struct{}{}
 	}
@@ -2121,8 +2336,11 @@ func acceptTelemetry(res *ScenarioResult, ev telemetryEvent, seen map[string]str
 }
 
 func fetchStoredTelemetry(server *testServer, instanceID int64, since time.Time) ([]telemetryEvent, error) {
+	return fetchStoredTelemetryContext(context.Background(), server, instanceID, since)
+}
+func fetchStoredTelemetryContext(ctx context.Context, server *testServer, instanceID int64, since time.Time) ([]telemetryEvent, error) {
 	target := fmt.Sprintf("http://%s/api/telemetry", server.addr)
-	req, _ := http.NewRequest(http.MethodGet, target, nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	query := req.URL.Query()
 	query.Set("agent_id", strconv.FormatInt(instanceID, 10))
 	query.Set("since", since.UTC().Format(time.RFC3339))
@@ -2147,6 +2365,9 @@ func fetchStoredTelemetry(server *testServer, instanceID int64, since time.Time)
 	for left, right := 0, len(events)-1; left < right; left, right = left+1, right-1 {
 		events[left], events[right] = events[right], events[left]
 	}
+	for i := range events {
+		events[i].InstanceID = instanceID
+	}
 	return events, nil
 }
 
@@ -2166,15 +2387,13 @@ func applyTelemetry(res *ScenarioResult, ev telemetryEvent) {
 		if model := strings.TrimSpace(stringMapValue(ev.Data, "model")); model != "" {
 			res.ObservedModels = appendUniqueString(res.ObservedModels, model)
 		}
-	case "llm.done":
-		res.Iterations++
+	case "llm.done", "realtime.usage":
+		if ev.Type == "llm.done" {
+			res.Iterations++
+		}
 		res.Tokens.Prompt += int(numberValue(ev.Data["tokens_in"]))
 		res.Tokens.Completion += int(numberValue(ev.Data["tokens_out"]))
-		cost := numberValue(ev.Data["cost_usd"])
-		if cost == 0 {
-			cost = numberValue(ev.Data["cost"])
-		}
-		res.CostUSD += cost
+		res.CostUSD += eventCost(ev)
 		if message, _ := ev.Data["message"].(string); strings.TrimSpace(message) != "" {
 			res.AssistantResponses = append(res.AssistantResponses, message)
 			if res.ThreadResponses == nil {
@@ -2186,7 +2405,7 @@ func applyTelemetry(res *ScenarioResult, ev telemetryEvent) {
 	case "tool.call":
 		name, _ := ev.Data["name"].(string)
 		res.ToolCalls = append(res.ToolCalls, ToolCallResult{
-			ID: stringMapValue(ev.Data, "id"), Node: ev.Node, Agent: ev.Agent, Name: name, ThreadID: ev.ThreadID,
+			InstanceID: ev.InstanceID, ID: stringMapValue(ev.Data, "id"), Node: ev.Node, Agent: ev.Agent, Name: name, ThreadID: ev.ThreadID,
 			Args: stringMap(ev.Data["args"]), Reason: stringMapValue(ev.Data, "reason"),
 		})
 	case "tool.result":
@@ -2198,7 +2417,7 @@ func applyTelemetry(res *ScenarioResult, ev telemetryEvent) {
 		}
 		// Mark the most recent matching tool call as done.
 		for i := len(res.ToolCalls) - 1; i >= 0; i-- {
-			if res.ToolCalls[i].Node == ev.Node && res.ToolCalls[i].Agent == ev.Agent &&
+			if res.ToolCalls[i].InstanceID == ev.InstanceID && res.ToolCalls[i].Node == ev.Node && res.ToolCalls[i].Agent == ev.Agent &&
 				((id != "" && res.ToolCalls[i].ID == id) || (id == "" && res.ToolCalls[i].Name == name)) {
 				res.ToolCalls[i].Completed = true
 				res.ToolCalls[i].OK = ok
@@ -3355,11 +3574,14 @@ func callPeerMCPAs(sidecarURL, tool string, args map[string]any, agentID int64, 
 }
 
 func callPeerMCPRequest(sidecarURL, tool string, args map[string]any, headers http.Header) error {
+	return callPeerMCPContext(context.Background(), sidecarURL, tool, args, headers)
+}
+func callPeerMCPContext(ctx context.Context, sidecarURL, tool string, args map[string]any, headers http.Header) error {
 	body, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": tool, "arguments": args},
 	})
-	req, err := http.NewRequest(http.MethodPost, sidecarURL+"/mcp", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sidecarURL+"/mcp", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -3379,12 +3601,23 @@ func callPeerMCPRequest(sidecarURL, tool string, args map[string]any, headers ht
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(raw))
 	}
 	var parsed struct {
+		Result *struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
 		Error *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&parsed)
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return fmt.Errorf("decode MCP response: %w", err)
+	}
+	if parsed.Result == nil && parsed.Error == nil {
+		return fmt.Errorf("MCP response missing result")
+	}
+	if parsed.Result != nil && parsed.Result.IsError {
+		return fmt.Errorf("MCP tool %q reported an error", tool)
+	}
 	if parsed.Error != nil {
 		return fmt.Errorf("mcp %d: %s", parsed.Error.Code, parsed.Error.Message)
 	}
@@ -4554,6 +4787,15 @@ func printSummary(w io.Writer, r ScenarioResult, verbose bool) {
 	}
 	fmt.Fprintf(w, "%s %s · %dms · %d iter · %d tokens · $%.4f\n",
 		mark, r.Name, r.ElapsedMs, r.Iterations, r.Tokens.Total, r.CostUSD)
+	if t := r.Timing; t != nil {
+		fmt.Fprintf(w, "    %s ×%g · scenario %s · wall %s · %d events · %s\n", t.Mode, t.Speed, time.Duration(t.ScenarioMS)*time.Millisecond, time.Duration(t.WallMS)*time.Millisecond, len(t.Events), r.StopReason)
+	}
+	if r.Operator != nil {
+		fmt.Fprintf(w, "    operator · %d approved · %d denied · %d pending\n", r.Operator.Approved, r.Operator.Denied, r.Operator.Pending)
+	}
+	if r.UsageScope == "project" {
+		fmt.Fprintf(w, "    project usage · %d agents\n", len(r.UsageAgents))
+	}
 	if r.RunCount > 1 && len(r.Attempts) > 0 {
 		fmt.Fprintf(w, "    pass rate: %d/%d (%.0f%%), required %.0f%%\n",
 			r.PassCount, r.RunCount, r.PassRate*100, r.RequiredPassRate*100)
