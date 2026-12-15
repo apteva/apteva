@@ -1352,3 +1352,45 @@ func TestTopologyGlobalNodesRejectProjectDependencies(t *testing.T) {
 		})
 	}
 }
+
+func TestBindAppIntegrations(t *testing.T) {
+	manifest := []byte(`requires:
+  integrations:
+    - role: storage
+      kind: app
+      compatible_app_names: [storage, files]
+      required: true
+    - role: media
+      kind: app
+      compatible_app_names: [media]
+    - role: bunny
+      kind: connection
+      required: true
+`)
+	bindings := map[string]any{}
+	if err := bindAppIntegrations(manifest, bindings, map[string]int64{"files": 7, "storage": 4}); err != nil {
+		t.Fatal(err)
+	}
+	if bindings["storage"] != int64(4) {
+		t.Fatalf("storage bound to %#v; want first compatible install 4", bindings["storage"])
+	}
+	if _, ok := bindings["media"]; ok {
+		t.Fatal("optional role without a compatible app was bound")
+	}
+	if _, ok := bindings["bunny"]; ok {
+		t.Fatal("non-app integration role was bound")
+	}
+
+	kept := map[string]any{"storage": int64(9)}
+	if err := bindAppIntegrations(manifest, kept, map[string]int64{"storage": 4}); err != nil || kept["storage"] != int64(9) {
+		t.Fatalf("existing binding replaced: %#v, %v", kept, err)
+	}
+
+	none := map[string]any{}
+	if err := bindAppIntegrations(manifest, none, map[string]int64{"media": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := none["storage"]; ok || none["media"] != int64(3) {
+		t.Fatalf("unexpected bindings without storage installed: %#v", none)
+	}
+}

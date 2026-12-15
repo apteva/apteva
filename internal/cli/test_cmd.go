@@ -3092,6 +3092,13 @@ func installDeps(server *testServer, appDir string, manifestYAML []byte, request
 			bindings[ref.Name] = installed.InstallID
 			delete(visiting, key)
 		}
+		installedIDs := make(map[string]int64, len(installedByName))
+		for name, bundle := range installedByName {
+			installedIDs[strings.ToLower(strings.TrimSpace(name))] = bundle.installID
+		}
+		if err := bindAppIntegrations(ownerYAML, bindings, installedIDs); err != nil {
+			return nil, err
+		}
 		return bindings, nil
 	}
 
@@ -3405,6 +3412,43 @@ func parseRequiredAppRefs(manifestYAML []byte) ([]requiredAppRef, error) {
 		}
 	}
 	return manifest.Requires.Apps, nil
+}
+
+type appIntegrationRef struct {
+	Role       string   `yaml:"role"`
+	Kind       string   `yaml:"kind"`
+	Compatible []string `yaml:"compatible_app_names"`
+}
+
+// bindAppIntegrations binds each requires.integrations role of kind app to an
+// app the scenario already installed (setup.apps or a requires.apps dep), by
+// compatible_app_names order. Roles already bound are kept. A role with no
+// compatible installed app stays unbound so the server applies its own rules.
+func bindAppIntegrations(manifestYAML []byte, bindings map[string]any, installed map[string]int64) error {
+	var manifest struct {
+		Requires struct {
+			Integrations []appIntegrationRef `yaml:"integrations"`
+		} `yaml:"requires"`
+	}
+	if err := yaml.Unmarshal(manifestYAML, &manifest); err != nil {
+		return fmt.Errorf("parse requires.integrations: %w", err)
+	}
+	for _, dep := range manifest.Requires.Integrations {
+		role := strings.TrimSpace(dep.Role)
+		if !strings.EqualFold(strings.TrimSpace(dep.Kind), "app") || role == "" {
+			continue
+		}
+		if _, set := bindings[role]; set {
+			continue
+		}
+		for _, name := range dep.Compatible {
+			if id, ok := installed[strings.ToLower(strings.TrimSpace(name))]; ok && id > 0 {
+				bindings[role] = id
+				break
+			}
+		}
+	}
+	return nil
 }
 
 type installResp struct {
