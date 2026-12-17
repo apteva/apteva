@@ -1,31 +1,31 @@
 {
   "schema": "apteva-platform/v1",
-  "version": "0.100.46",
-  "released_at": "2026-12-17T09:41:00Z",
-  "release_notes_url": "https://github.com/apteva/apteva/releases/tag/v0.100.46",
+  "version": "0.100.47",
+  "released_at": "2026-12-17T09:59:28Z",
+  "release_notes_url": "https://github.com/apteva/apteva/releases/tag/v0.100.47",
   "components": {
-    "apteva":              "0.100.46",
-    "apteva-server":       "0.100.46",
-    "apteva-core":         "0.100.46",
+    "apteva":              "0.100.47",
+    "apteva-server":       "0.100.47",
+    "apteva-core":         "0.100.47",
     "apteva-dashboard":    "0.56.0",
     "apteva-integrations": "0.62.0"
   },
   "artifacts": {
     "darwin-arm64": {
-      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.46/apteva-0.100.46-darwin-arm64.tar.gz",
-      "sha256": "a787736d7dec83c9b89648a5c839075d2f9ecf26c86d458764a500951d1c509d"
+      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.47/apteva-0.100.47-darwin-arm64.tar.gz",
+      "sha256": "058f11cc2350012895ad477a29d95f8690975076a15e12683a7177084492aa8e"
     },
     "darwin-amd64": {
-      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.46/apteva-0.100.46-darwin-amd64.tar.gz",
-      "sha256": "166d7fc1d34ff0b5402611d157b1edc963dfec58260fc62a896ffe5ceed7d71c"
+      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.47/apteva-0.100.47-darwin-amd64.tar.gz",
+      "sha256": "f00592a419056b66bf44c268fc743c01bfd7c8fb4ace06a59326a8f5ff7f1bb6"
     },
     "linux-arm64": {
-      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.46/apteva-0.100.46-linux-arm64.tar.gz",
-      "sha256": "b30ae39e613f02f22fbcdfb42cb87e786391f557d8c497082bf1907f90b19c03"
+      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.47/apteva-0.100.47-linux-arm64.tar.gz",
+      "sha256": "6d6d82a2cc3a1ac5fdd283ff83a195b6dec09b90b29f4053083fe8b1c0cb9730"
     },
     "linux-amd64": {
-      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.46/apteva-0.100.46-linux-amd64.tar.gz",
-      "sha256": "5e150e1523374deef4fd07b8731438739fb0587ef459abe5e01826a00e94acb2"
+      "url":    "https://github.com/apteva/apteva/releases/download/v0.100.47/apteva-0.100.47-linux-amd64.tar.gz",
+      "sha256": "3ef793f13f08e25ce3615b666cc63435c1f1a5deac557c46062ca1b77bb1a316"
     }
   }
 }
