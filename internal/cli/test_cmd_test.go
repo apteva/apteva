@@ -1394,3 +1394,26 @@ func TestBindAppIntegrations(t *testing.T) {
 		t.Fatalf("unexpected bindings without storage installed: %#v", none)
 	}
 }
+
+func TestRunnerManifestsDropActivationStrategy(t *testing.T) {
+	raw := []byte("name: demo\nruntime:\n  kind: source\n  port: 8080\n  activation_strategy: exclusive\n")
+	for name, prepare := range map[string]func([]byte) ([]byte, error){
+		"spawned": withoutActivationStrategy,
+		"manual":  manualMountManifest,
+	} {
+		got, err := prepare(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Contains(string(got), "activation_strategy") {
+			t.Fatalf("%s manifest kept activation_strategy:\n%s", name, got)
+		}
+		if !strings.Contains(string(got), "port: 8080") {
+			t.Fatalf("%s manifest lost other runtime fields:\n%s", name, got)
+		}
+	}
+	plain := []byte("name: demo # kept as written\nruntime:\n  kind: source\n")
+	if got, err := withoutActivationStrategy(plain); err != nil || string(got) != string(plain) {
+		t.Fatalf("manifest without a strategy changed: %q %v", got, err)
+	}
+}
