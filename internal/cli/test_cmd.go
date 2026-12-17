@@ -3822,6 +3822,8 @@ func installApp(server *testServer, manifestYAML []byte, appDir, projectID strin
 		if err != nil {
 			return nil, fmt.Errorf("prepare manual test manifest: %w", err)
 		}
+	} else if installManifest, err = withoutActivationStrategy(installManifest); err != nil {
+		return nil, fmt.Errorf("prepare spawned test manifest: %w", err)
 	}
 	var scope struct {
 		Scopes []string `yaml:"scopes"`
@@ -3926,6 +3928,22 @@ func inlineLocalSkillBodies(raw []byte, appDir string) ([]byte, error) {
 	return yaml.Marshal(manifest)
 }
 
+// withoutActivationStrategy drops runtime.activation_strategy. A spawned test
+// server runs with APTEVA_APPS_REMOTE and has no local app supervisor, so it
+// refuses "exclusive"; the runner starts and stops the one sidecar itself.
+func withoutActivationStrategy(raw []byte) ([]byte, error) {
+	var manifest map[string]any
+	if err := yaml.Unmarshal(raw, &manifest); err != nil {
+		return nil, err
+	}
+	runtime, _ := manifest["runtime"].(map[string]any)
+	if _, set := runtime["activation_strategy"]; !set {
+		return raw, nil
+	}
+	delete(runtime, "activation_strategy")
+	return yaml.Marshal(manifest)
+}
+
 func manualMountManifest(raw []byte) ([]byte, error) {
 	var manifest map[string]any
 	if err := yaml.Unmarshal(raw, &manifest); err != nil {
@@ -3938,6 +3956,10 @@ func manualMountManifest(raw []byte) ([]byte, error) {
 	runtime["kind"] = "service"
 	delete(runtime, "source")
 	delete(runtime, "binaries")
+	// The runner starts and stops this sidecar itself, so the app's own
+	// activation strategy has nothing to supervise here; the server refuses
+	// "exclusive" on a spawned test server that has no local supervisor.
+	delete(runtime, "activation_strategy")
 	// A service manifest must declare a delivery source. The existing local
 	// server does not deploy images itself, so this sentinel keeps validation
 	// honest while leaving the install pending for setSidecarURL below.
