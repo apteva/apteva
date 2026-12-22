@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"github.com/apteva/apteva/internal/cli/transport"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +20,11 @@ import (
 const systemUsage = `apteva system <command> [file|-] [--project ID]
 
   export [--revision N] [--json]   Write YAML or JSON to stdout
+  export --package                 Include apps, their setup and the dashboard
   validate FILE                    Check the document and local dependencies
   diff FILE                        Preview changes against the project
   apply FILE [--yes]               Preview, then apply with --yes
+  import FILE [--install] [--yes]  Preview a package, then add it with --yes
   health                           Inspect evaluation history and current health
   evaluate --base N [--wait] [--allow-models]
   evaluation ID [--cancel]         Inspect a report or cancel a running evaluation
@@ -30,7 +34,7 @@ const systemUsage = `apteva system <command> [file|-] [--project ID]
   versions                         List revisions
   restore N [--yes]                Preview, then restore with --yes
 
-Use --new NAME with apply --yes to create a project first. If dependencies
+Use --new NAME with apply or import --yes to create a project first. If dependencies
 are missing, bind them in the new empty project and retry with --project ID.
 Uses the active Apteva config or APTEVA_HOME. Model-backed evaluations require --allow-models.`
 
@@ -64,6 +68,8 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 	yes := fs.Bool("yes", false, "apply the validated plan")
 	asJSON := fs.Bool("json", false, "export JSON")
 	revision := fs.Int("revision", 0, "revision to export")
+	pack := fs.Bool("package", false, "export the whole project")
+	install := fs.Bool("install", false, "install missing apps from the registry before the preview")
 	var param string
 	if len(args) > 0 && (!strings.HasPrefix(args[0], "-") || args[0] == "-") {
 		param, args = args[0], args[1:]
@@ -79,10 +85,10 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 	input := map[string]any{}
 	switch cmd {
 	case "export", "versions":
-		if param != "" || *revision < 0 || cmd == "versions" && *revision != 0 {
+		if param != "" || *revision < 0 || cmd == "versions" && (*revision != 0 || *pack) || *pack && *revision != 0 {
 			return fmt.Errorf("%s", systemUsage)
 		}
-	case "validate", "diff", "apply":
+	case "validate", "diff", "apply", "import":
 		if param == "" {
 			return fmt.Errorf("provide a definition file or -")
 		}
@@ -123,8 +129,8 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 				explicit = true
 			}
 		})
-		if cmd != "apply" || !*yes || explicit {
-			return fmt.Errorf("--new requires apply --yes without --project")
+		if cmd != "apply" && cmd != "import" || !*yes || explicit {
+			return fmt.Errorf("--new requires apply or import --yes without --project")
 		}
 		b, e := call("", map[string]string{"name": *create})
 		if e != nil {
@@ -135,7 +141,9 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 			return fmt.Errorf("invalid project receipt")
 		}
 		*project = p.ID
-		input["keep_project_name"] = true
+		if cmd == "apply" {
+			input["keep_project_name"] = true
+		}
 		fmt.Fprintln(diagnostic, "Created project", p.ID)
 	}
 	if *project == "" || *project == "." || *project == ".." || strings.ContainsAny(*project, "/\\") {
@@ -145,6 +153,8 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 	if cmd == "export" || cmd == "versions" {
 		if cmd == "versions" {
 			path += "/versions"
+		} else if *pack {
+			path += "/package"
 		} else if *revision > 0 {
 			path += fmt.Sprintf("/versions/%d", *revision)
 		}
@@ -159,9 +169,13 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 		var v struct {
 			YAML       string
 			Definition json.RawMessage
+			Package    json.RawMessage
 			Warnings   []string
 		}
-		if json.Unmarshal(b, &v) != nil || v.YAML == "" || v.Definition == nil {
+		if e = json.Unmarshal(b, &v); *pack {
+			v.Definition = v.Package
+		}
+		if e != nil || v.YAML == "" || v.Definition == nil {
 			return fmt.Errorf("invalid export")
 		}
 		for _, msg := range v.Warnings {
@@ -178,16 +192,24 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 	if cmd == "validate" {
 		op = "/validate"
 	}
+	apply := path + "/apply"
+	if cmd == "import" {
+		op, apply = "/package/preview", path+"/package/apply"
+		if *install {
+			input["install"] = true
+		}
+	}
 	b, e := call(path+op, input)
 	if e != nil {
 		return e
 	}
+	delete(input, "install")
 	var plan struct {
 		Base     int
 		Plan     string
 		Problems []string
 	}
-	if json.Unmarshal(b, &plan) != nil || plan.Base <= 0 || plan.Plan == "" {
+	if json.Unmarshal(b, &plan) != nil || plan.Base <= 0 || plan.Plan == "" && len(plan.Problems) == 0 {
 		return fmt.Errorf("invalid preview")
 	}
 	if cmd == "validate" || cmd == "diff" || !*yes || len(plan.Problems) > 0 {
@@ -195,20 +217,21 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 		if len(plan.Problems) > 0 {
 			return fmt.Errorf("resolve the listed problems before applying")
 		}
-		if cmd == "apply" || cmd == "restore" {
+		if cmd == "apply" || cmd == "import" || cmd == "restore" {
 			fmt.Fprintln(diagnostic, "Preview only. Use --yes to apply.")
 		}
 		return nil
 	}
 	input["base"] = plan.Base
 	input["plan"] = plan.Plan
-	result, e := call(path+"/apply", input)
+	result, e := call(apply, input)
 	if e != nil {
 		return e
 	}
 	var receipt struct {
 		Revision int
 		Warnings []string
+		Failed   map[string]string
 	}
 	if json.Unmarshal(result, &receipt) != nil || receipt.Revision <= 0 {
 		return fmt.Errorf("invalid apply receipt")
@@ -217,6 +240,12 @@ func runSystem(cfg AptevaConfig, args []string, stdin io.Reader, out, diagnostic
 		fmt.Fprintln(diagnostic, msg)
 	}
 	fmt.Fprintf(out, "Project %s at revision %d\n", *project, receipt.Revision)
+	if len(receipt.Failed) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(receipt.Failed)) {
+			fmt.Fprintf(diagnostic, "%s was not imported: %s\n", name, receipt.Failed[name])
+		}
+		return fmt.Errorf("the team was added. Fix the parts above and import the same file again")
+	}
 	return nil
 }
 

@@ -101,7 +101,7 @@ func runEvaluationCommand(cfg AptevaConfig, cmd string, args []string, out, diag
 			if json.Unmarshal(data, &d) != nil || len(d.Scenario) == 0 {
 				return fmt.Errorf("invalid captured scenario")
 			}
-			fmt.Fprintf(diagnostic, "Draft for revision %d. Review before saving.\n", d.Base)
+			fmt.Fprintf(diagnostic, "Draft for test set %d. Review before saving.\n", d.Base)
 			for _, w := range d.Warnings {
 				fmt.Fprintln(diagnostic, w)
 			}

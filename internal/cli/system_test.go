@@ -25,6 +25,11 @@ func TestSystemCommands(t *testing.T) {
 		{"apply - --yes", "revision 3", "/system/diff /system/apply"},
 		{"restore 1 --yes", "revision 3", "/system/diff /system/apply"},
 		{"apply - --new Studio --yes", "revision 3", "/create /system/diff /system/apply"},
+		{"export --package", "name: Studio", "/system/package"},
+		{"export --package --json", `{"kind":"Project"}`, "/system/package"},
+		{"import -", "digest", "/system/package/preview"},
+		{"import - --install --yes", "revision 3", "/system/package/preview /system/package/apply"},
+		{"import - --new Studio --yes", "revision 3", "/create /system/package/preview /system/package/apply"},
 	} {
 		t.Run(test.args, func(t *testing.T) {
 			var paths []string
@@ -40,6 +45,22 @@ func TestSystemCommands(t *testing.T) {
 				switch path {
 				case "/create":
 					w.Write([]byte(`{"id":"studio"}`))
+				case "/system/package":
+					w.Write([]byte(`{"yaml":"name: Studio","package":{"kind":"Project"}}`))
+				case "/system/package/preview":
+					var payload map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&payload)
+					if (payload["install"] == true) != strings.Contains(test.args, "--install") {
+						t.Error(payload)
+					}
+					w.Write([]byte(`{"base":2,"plan":"digest"}`))
+				case "/system/package/apply":
+					var payload map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&payload)
+					if len(payload) != 3 || payload["base"] != float64(2) || payload["plan"] != "digest" {
+						t.Error(payload)
+					}
+					w.Write([]byte(`{"revision":3}`))
 				case "/system/validate", "/system/diff":
 					w.Write([]byte(`{"base":2,"plan":"digest"}`))
 				case "/system/apply":

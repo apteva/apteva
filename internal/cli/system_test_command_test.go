@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,27 @@ func TestSimulationCommand(t *testing.T) {
 		Results []json.RawMessage
 	}
 	if e == nil || json.Unmarshal(out.Bytes(), &report) != nil || report.Failed != 2 || len(report.Results) != 2 {
+		t.Fatal(e, out.String())
+	}
+}
+
+func TestSimulationCommandSeparatesUnjudgedRuns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/projects/p/system/scenarios" {
+			w.Write([]byte(`{"revision":7,"scenarios":{"review":{}}}`))
+			return
+		}
+		var in map[string]any
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in["memory"] != "copy" || in["mode"] != "simulated" {
+			t.Error(in)
+		}
+		w.Write([]byte(`{"id":"one","status":"not_judged","score":100,"warnings":["crm has no saved tool list"]}`))
+	}))
+	defer srv.Close()
+	cfg := AptevaConfig{ProjectID: "p", Remote: true, ServerURL: srv.URL, APIKey: "test"}
+	var out bytes.Buffer
+	e := runSimulationTests(t.Context(), cfg, []string{"--system", "--memory", "copy", "--mode", "simulated", "--allow-models"}, &out)
+	if e == nil || !strings.Contains(e.Error(), "1 simulations ran but could not be judged") || !strings.Contains(out.String(), "no saved tool list") {
 		t.Fatal(e, out.String())
 	}
 }

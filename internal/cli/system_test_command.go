@@ -18,7 +18,7 @@ func isSimulationTest(args []string) bool {
 	for _, arg := range args {
 		k, _, _ := strings.Cut(arg, "=")
 		switch strings.TrimLeft(k, "-") {
-		case "system", "scenario", "scenario-file", "project", "revision", "compare", "agent", "repeat", "allow-models", "mode":
+		case "system", "scenario", "scenario-file", "project", "revision", "compare", "agent", "repeat", "allow-models", "mode", "memory":
 			if strings.HasPrefix(k, "-") {
 				return true
 			}
@@ -36,7 +36,8 @@ func runSimulationTests(ctx context.Context, cfg AptevaConfig, args []string, ou
 	compare := fs.Int("compare", 0, "baseline revision")
 	agent := fs.String("agent", "", "test one agent")
 	repeat := fs.Int("repeat", 1, "repetitions per scenario")
-	mode := fs.String("mode", "scripted", "scripted, simulated or sandbox")
+	mode := fs.String("mode", "scripted", "scripted (routing check, no model), simulated or sandbox")
+	memory := fs.String("memory", "", "none, or copy for a throwaway copy of live memory")
 	allow := fs.Bool("allow-models", false, "allow model spending")
 	machine := fs.Bool("json", false, "write machine-readable reports")
 	tier := fs.String("tier", "3", "system tests are Tier 3")
@@ -90,7 +91,7 @@ func runSimulationTests(ctx context.Context, cfg AptevaConfig, args []string, ou
 	}
 	path += "/simulations"
 	run := func(key string, n int) (simulationReceipt, json.RawMessage, error) {
-		v, data, e := startTestSimulation(call, path, map[string]any{"scenario": key, "agent": *agent, "revision": n, "mode": *mode, "allow_models": *allow, "document": doc})
+		v, data, e := startTestSimulation(call, path, map[string]any{"scenario": key, "agent": *agent, "revision": n, "mode": *mode, "allow_models": *allow, "document": doc, "memory": *memory})
 		if e != nil {
 			return v, nil, e
 		}
@@ -100,10 +101,13 @@ func runSimulationTests(ctx context.Context, cfg AptevaConfig, args []string, ou
 		}
 		if !*machine {
 			fmt.Fprintf(out, "%s  r%d  %s  %d/100  %s %s\n", key, n, v.Status, v.Score, v.ID, v.Error)
+			for _, text := range v.Warnings {
+				fmt.Fprintln(out, "  "+text)
+			}
 		}
 		return v, data, nil
 	}
-	failed := 0
+	failed, unjudged := 0, 0
 	results := []map[string]json.RawMessage{}
 	for _, name := range names {
 		for range *repeat {
@@ -126,7 +130,9 @@ func runSimulationTests(ctx context.Context, cfg AptevaConfig, args []string, ou
 				return e
 			}
 			item["run"] = data
-			if !v.Passed {
+			if v.Status == "not_judged" {
+				unjudged++
+			} else if !v.Passed {
 				failed++
 			}
 			if *compare > 0 {
@@ -143,12 +149,15 @@ func runSimulationTests(ctx context.Context, cfg AptevaConfig, args []string, ou
 		}
 	}
 	if *machine {
-		if e = json.NewEncoder(out).Encode(map[string]any{"results": results, "failed": failed}); e != nil {
+		if e = json.NewEncoder(out).Encode(map[string]any{"results": results, "failed": failed, "not_judged": unjudged}); e != nil {
 			return e
 		}
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d simulations failed", failed)
+	}
+	if unjudged > 0 {
+		return fmt.Errorf("%d simulations ran but could not be judged. Judge them again in Testing", unjudged)
 	}
 	return nil
 }
@@ -157,6 +166,7 @@ type simulationReceipt struct {
 	ID, Status, Scenario, Mode, Error string
 	Revision, Score                   int
 	Passed                            bool
+	Warnings                          []string
 }
 type simulationCall func(string, any) ([]byte, error)
 
