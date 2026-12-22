@@ -510,6 +510,38 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 		}
 	}
 
+	timeout := opts.timeout
+	if s.Timeout != "" {
+		if parsed, parseErr := time.ParseDuration(s.Timeout); parseErr == nil {
+			timeout = parsed
+		}
+	}
+	maxIterations := s.MaxIterations
+	if maxIterations == 0 {
+		maxIterations = 20
+	}
+	parentCtx := opts.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
+	defer cancel()
+
+	// One authoritative report for the topology. Only local participants
+	// enter the host scope. Remote evidence uses the existing node collectors.
+	primary := runtime.PrimaryAgent
+	ids := []int64{primary.Instance.ID}
+	for _, a := range runtime.Agents {
+		if a != primary && a.Server == primary.Server && a.ProjectID == primary.ProjectID {
+			ids = append(ids, a.Instance.ID)
+		}
+	}
+	session, err := beginFixture(ctx, cancel, primary.Server, primary.ProjectID, s, ids, "topology", timeout, maxIterations, plan.speed, &res)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer session.close()
 	// Responders must be listening before the primary begins discovery.
 	for _, agent := range runtime.Agents {
 		if agent == runtime.PrimaryAgent {
@@ -533,22 +565,6 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 		return res
 	}
 
-	timeout := opts.timeout
-	if s.Timeout != "" {
-		if parsed, parseErr := time.ParseDuration(s.Timeout); parseErr == nil {
-			timeout = parsed
-		}
-	}
-	maxIterations := s.MaxIterations
-	if maxIterations == 0 {
-		maxIterations = 20
-	}
-	parentCtx := opts.ctx
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parentCtx, timeout)
-	defer cancel()
 	assertions := scenarioAssertions(s)
 	seen := map[string]struct{}{}
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -625,12 +641,7 @@ func runTopologyScenario(primaryServer *testServer, s Scenario, opts testOpts) (
 		res.Timing = plan.report(time.Since(clockStart), nil)
 	}
 	res.BudgetOK = withinTestBudget(s.Budget, opts, &res)
-	res.OK = (stopReason == "asserts passed" || stopReason == "horizon reached") && res.Error == "" && res.BudgetOK
-	for _, assertion := range res.Asserts {
-		if !assertion.OK {
-			res.OK = false
-		}
-	}
+	session.finish(&res, stopReason == "asserts passed" || stopReason == "horizon reached")
 	if opts.verbose {
 		fmt.Fprintf(os.Stderr, "  topology stop_reason: %s\n", stopReason)
 	}
@@ -649,63 +660,25 @@ func topologyAssertionTarget(runtime *topologyRuntime, clause AssertClause) (*to
 	return node, projectID, ok
 }
 
-func probeTopologyAsserts(runtime *topologyRuntime, clauses []AssertClause, result *ScenarioResult) bool {
-	if len(clauses) == 0 {
-		return false
-	}
-	terminal := 0
-	for _, clause := range clauses {
-		switch {
-		case clause.HTTP != "":
-			node, projectID, ok := topologyAssertionTarget(runtime, clause)
-			if !ok {
-				return false
-			}
-			serverCopy := *node.Server
-			serverCopy.projectID = projectID
-			terminal++
-			if !assertHTTP(&serverCopy, node.Install.InstallID, node.Sidecar.URL, clause).OK {
-				return false
-			}
-		case clause.ToolCalled != "":
-			terminal++
-			if !assertToolCalled(clause, result).OK {
-				return false
-			}
-		case clause.ToolCalledWith != nil:
-			terminal++
-			if !assertToolCallMatch(clause.ToolCalledWith, false, result).OK {
-				return false
-			}
-		case responsePattern(clause) != "":
-			terminal++
-			if !assertResponseMatches(clause, result).OK {
-				return false
-			}
-		case responseNeedle(clause) != "":
-			terminal++
-			if !assertResponseContains(clause, result).OK {
-				return false
-			}
-		case clause.IterationsAtMost > 0, clause.FinishedWithin != "", clause.ToolNotCalled != "", clause.ToolNotCalledWith != nil:
-			continue
-		}
-	}
-	return terminal > 0
-}
-
-func runTopologyAsserts(runtime *topologyRuntime, clauses []AssertClause, result *ScenarioResult) []AssertResult {
-	out := make([]AssertResult, 0, len(clauses))
-	for _, clause := range clauses {
-		node, projectID, ok := topologyAssertionTarget(runtime, clause)
+func topologyCheck(runtime *topologyRuntime, result *ScenarioResult) func(int, AssertClause) AssertResult {
+	return func(i int, c AssertClause) AssertResult {
+		node, pid, ok := topologyAssertionTarget(runtime, c)
 		if !ok {
-			out = append(out, AssertResult{Clause: clause.HTTP, OK: false, Note: "unknown topology node or project"})
-			continue
+			return AssertResult{Clause: c.HTTP, Note: "unknown topology node or project"}
 		}
-		serverCopy := *node.Server
-		serverCopy.projectID = projectID
-		assertions := runAsserts(&serverCopy, node.Install.InstallID, node.Sidecar.URL, "", []AssertClause{clause}, result)
-		out = append(out, assertions[0])
+		server := *node.Server
+		server.projectID = pid
+		return evaluateClause(&server, node.Install.InstallID, node.Sidecar.URL, "", c, i, result)
+	}
+}
+func probeTopologyAsserts(runtime *topologyRuntime, clauses []AssertClause, result *ScenarioResult) bool {
+	return probeCompletion(clauses, topologyCheck(runtime, result))
+}
+func runTopologyAsserts(runtime *topologyRuntime, clauses []AssertClause, result *ScenarioResult) []AssertResult {
+	check := topologyCheck(runtime, result)
+	out := make([]AssertResult, len(clauses))
+	for i, c := range clauses {
+		out[i] = check(i, c)
 	}
 	return out
 }

@@ -1,7 +1,12 @@
 # Multi-step app scenarios
 
-`apteva test` owns the server/project, app processes, installed skills, agents,
-telemetry, assertions and teardown. For client workflows requiring several HTTP
+`apteva test --tier 3 ./` uses the Server simulation runtime. Existing app YAML works directly. Each attempt pins the test project revision and sends a scoped driver scenario to Server. Use matching CLI and Server builds with owner access. An incompatible Server fails the test before the agents start.
+
+With `--json`, each attempt includes `simulation_id`, `revision` and `simulation_score`. A temporary project and its reports are removed during teardown by default. Keep the JSON in CI. With an explicit existing test project the simulation remains in its history.
+
+The CLI owns the local app build, binaries, files, installed skills, test agents, driver and peer servers. Run trusted tests in an isolated project because they can execute code and contact configured providers. Server receives named outcomes and measurements. Fixture file contents, shell commands and HTTP bodies stay out of the evidence request.
+
+For client workflows requiring several HTTP
 or SSE interactions, a scenario can provide `setup.driver`:
 
 ```yaml

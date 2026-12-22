@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -170,8 +171,44 @@ func TestTimedRunner(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "apteva.yaml"), []byte("name: demo\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	var submitted atomic.Bool
+	var passed atomic.Bool
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/projects/p/system":
+			fmt.Fprint(w, `{"revision":4,"agent_ids":{"demo":7,"unrelated":11}}`)
+		case "/api/projects/p/system/simulations":
+			var request struct {
+				Mode, Document string
+				Revision       int
+				AllowModels    bool `json:"allow_models"`
+			}
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Mode != "fixture" || !request.AllowModels || request.Revision != 4 || strings.Contains(request.Document, "unrelated") || !strings.Contains(request.Document, `"agent":"demo"`) {
+				t.Errorf("invalid simulation: %+v", request)
+			}
+			submitted.Store(false)
+			fmt.Fprint(w, `{"id":"run","mode":"fixture","revision":4,"status":"running"}`)
+		case "/api/projects/p/system/simulations/run/evidence":
+			var evidence struct {
+				Probes map[string]bool
+				Tokens int
+			}
+			if json.NewDecoder(r.Body).Decode(&evidence) != nil || len(evidence.Probes) != 2 || evidence.Tokens != 100 {
+				t.Errorf("invalid evidence %+v", evidence)
+			}
+			passed.Store(evidence.Probes["completed"] && evidence.Probes["runtime"])
+			submitted.Store(true)
+			fmt.Fprint(w, `{}`)
+		case "/api/projects/p/system/simulations/run":
+			if !submitted.Load() {
+				fmt.Fprint(w, `{"id":"run","status":"running"}`)
+			} else if passed.Load() {
+				fmt.Fprint(w, `{"id":"run","status":"passed","score":100,"passed":true}`)
+			} else {
+				fmt.Fprint(w, `{"id":"run","status":"failed"}`)
+			}
+		case "/api/projects/p/system/simulations/run/cancel":
+			fmt.Fprint(w, `{}`)
 		case "/api/apps":
 			fmt.Fprint(w, `[{"name":"demo","project_id":"p","install_id":5,"status":"running"}]`)
 		case "/api/instances":
@@ -199,7 +236,7 @@ func TestTimedRunner(t *testing.T) {
 	opts := testOpts{serverAddr: server.addr, projectID: "p", appDir: dir, timeout: 3 * time.Second}
 	s := Scenario{Name: "test", Setup: ScenarioSetup{App: AppSetup{ReuseExisting: true}}, Simulation: SimulationSpec{Mode: "accelerated", Speed: 10, Horizon: "1s"}, Assert: []AssertClause{{ToolCalled: "check"}}}
 	res := runScenario(server, s, opts)
-	if !res.OK || res.Timing == nil || !res.Timing.HorizonReached || res.Timing.WallMS < 100 || res.StopReason != "horizon reached" || res.CostUSD != 0.125 || res.Tokens.Total != 100 {
+	if !res.OK || res.SimulationID != "run" || res.SimulationScore != 100 || res.Revision != 4 || res.Timing == nil || !res.Timing.HorizonReached || res.Timing.WallMS < 100 || res.StopReason != "horizon reached" || res.CostUSD != 0.125 || res.Tokens.Total != 100 {
 		t.Fatalf("early success or incorrect usage: %+v", res)
 	}
 	s.Simulation.Horizon = "20s"

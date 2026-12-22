@@ -10,6 +10,7 @@ type cliInvocationMode int
 const (
 	cliModeRun cliInvocationMode = iota
 	cliModeTest
+	cliModeSystem
 	cliModeUpdate
 	cliModeService
 	cliModeAgents
@@ -38,6 +39,8 @@ func parseCLIInvocation(args []string) (cliInvocation, error) {
 	first := args[0]
 	rest := args[1:]
 	switch first {
+	case "system":
+		return cliInvocation{mode: cliModeSystem, args: rest}, nil
 	case "test":
 		return cliInvocation{mode: cliModeTest, args: rest}, nil
 	case "update":
