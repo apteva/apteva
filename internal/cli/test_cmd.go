@@ -285,6 +285,9 @@ type Budget struct {
 }
 
 type ScenarioResult struct {
+	SimulationID          string           `json:"simulation_id,omitempty"`
+	Revision              int              `json:"revision,omitempty"`
+	SimulationScore       int              `json:"simulation_score"`
 	Operator              *operatorSummary `json:"operator,omitempty"`
 	Timing                *TimingResult    `json:"timing,omitempty"`
 	StopReason            string           `json:"stop_reason,omitempty"`
@@ -346,18 +349,26 @@ type TokenSummary struct {
 }
 
 type AssertResult struct {
-	Clause   string `json:"clause"`
-	Category string `json:"category,omitempty"`
-	OK       bool   `json:"ok"`
-	Got      any    `json:"got,omitempty"`
-	Want     any    `json:"want,omitempty"`
-	Note     string `json:"note,omitempty"`
+	httpStatus int
+	Clause     string `json:"clause"`
+	Category   string `json:"category,omitempty"`
+	OK         bool   `json:"ok"`
+	Got        any    `json:"got,omitempty"`
+	Want       any    `json:"want,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 func cmdTest(args []string) int {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stopSignals()
 
+	if isSimulationTest(args) {
+		if err := runSimulationTests(ctx, loadAptevaConfig(), args, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
 	fs := flag.NewFlagSet("test", flag.ExitOnError)
 	serverAddr := fs.String("server", "", "use an existing apteva-server at this address (default: spawn a clean one in a temp dir)")
 	projectID := fs.String("project-id", "", "existing project to use with --server (default: create and remove an isolated test project)")
@@ -1858,6 +1869,27 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
+	agentIDs := []int64{inst.ID}
+	for i := 1; i < s.Setup.Agents; i++ {
+		peer, err := tcCreateInstance(server, projectID, fmt.Sprintf("%s-peer-%d", s.Name, i), s.Directive, mode, opts.provider, opts.model, mcpServers, scenarioInstallIDs(installed.InstallID, deps), includeChannels, initialPace, s.Setup.AgentConfig)
+		if err != nil {
+			res.Error = "create peer: " + err.Error()
+			return res
+		}
+		defer tcDeleteInstance(server, peer.ID)
+		if err := writeInstanceDiskConfig(server, peer.ID, s.Directive, mode, opts.provider, opts.model, mcpServers, scenarioInstallIDs(installed.InstallID, deps), includeChannels, initialPace, s.Setup.AgentConfig); err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		agentIDs = append(agentIDs, peer.ID)
+	}
+
+	session, err := beginFixture(ctx, cancel, server, projectID, s, agentIDs, interaction, timeout, maxIter, plan.speed, &res)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer session.close()
 	usageStart := time.Now()
 	// Start the agent FIRST — the events endpoint refuses with
 	// "instance not running" until status flips to running, so
@@ -1875,23 +1907,11 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	// emitted before the SSE connection opens or after a live stream drops.
 	telemetry, errCh, _ := streamTelemetry(ctx, server, inst.ID)
 
-	agentIDs := []int64{inst.ID}
-	for i := 1; i < s.Setup.Agents; i++ {
-		peer, err := tcCreateInstance(server, projectID, fmt.Sprintf("%s-peer-%d", s.Name, i), s.Directive, mode, opts.provider, opts.model, mcpServers, scenarioInstallIDs(installed.InstallID, deps), includeChannels, initialPace, s.Setup.AgentConfig)
-		if err != nil {
-			res.Error = "create peer: " + err.Error()
-			return res
-		}
-		defer tcDeleteInstance(server, peer.ID)
-		if err := writeInstanceDiskConfig(server, peer.ID, s.Directive, mode, opts.provider, opts.model, mcpServers, scenarioInstallIDs(installed.InstallID, deps), includeChannels, initialPace, s.Setup.AgentConfig); err != nil {
+	for _, peerID := range agentIDs[1:] {
+		if err := startInstanceAPI(server, peerID); err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		if err := startInstanceAPI(server, peer.ID); err != nil {
-			res.Error = err.Error()
-			return res
-		}
-		agentIDs = append(agentIDs, peer.ID)
 	}
 	clockStart := time.Now()
 	usage := newScenarioUsage(server, agentIDs, usageStart, &res, s.Budget.Scope, plan.env != nil && opts.projectID == "")
@@ -2158,7 +2178,6 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	} else if (usage.project || plan.env != nil) && res.Error == "" {
 		res.Error = "final usage: " + err.Error()
 	}
-	cancel()
 	res.StopReason = stopReason
 	if res.Error == "" && (!plan.ready(elapsed, len(delivered)) ||
 		(plan.completion == "horizon" && stopReason != "horizon reached") ||
@@ -2189,14 +2208,7 @@ func runScenario(server *testServer, s Scenario, opts testOpts) (res ScenarioRes
 	// result says nothing about which model produced it.
 	res.Asserts = append(res.Asserts, effectiveRuntimeAsserts(opts, &res)...)
 
-	// OK: every assert OK + budget OK + no scenario-level error.
-	res.OK = res.Error == "" && res.BudgetOK
-	for _, a := range res.Asserts {
-		if !a.OK {
-			res.OK = false
-			break
-		}
-	}
+	session.finish(&res, !stoppedEarly)
 	if opts.verbose {
 		fmt.Fprintf(os.Stderr, "  stop_reason: %s\n", res.StopReason)
 	}
@@ -2522,58 +2534,29 @@ func stringMap(v any) map[string]string {
 // could call log_activity. The asserts collectively define
 // "complete" — any one passing isn't enough.
 func probeAsserts(server *testServer, installID int64, sidecarURL, conversationID string, clauses []AssertClause, res *ScenarioResult) bool {
-	if len(clauses) == 0 {
-		return false
-	}
-	terminal := 0
-	for _, c := range clauses {
+	return probeCompletion(clauses, func(i int, c AssertClause) AssertResult {
+		return evaluateClause(server, installID, sidecarURL, conversationID, c, i, res)
+	})
+}
+
+// A negative assertion or a limit cannot by itself prove completion.
+// Both ordinary and topology tests use the same predicates for polling
+// and final scoring, without collecting conversation history on each poll.
+func probeCompletion(clauses []AssertClause, check func(int, AssertClause) AssertResult) bool {
+	terminal := false
+	for i, c := range clauses {
 		switch {
-		case c.HTTP != "":
-			terminal++
-			if !assertHTTP(server, installID, sidecarURL, c).OK {
-				return false
-			}
-		case c.ToolCalled != "":
-			terminal++
-			if !assertToolCalled(c, res).OK {
-				return false
-			}
-		case c.ToolCalledWith != nil:
-			terminal++
-			if !assertToolCallMatch(c.ToolCalledWith, false, res).OK {
-				return false
-			}
-		case responsePattern(c) != "":
-			terminal++
-			if !assertResponseMatches(c, res).OK {
-				return false
-			}
-		case responseNeedle(c) != "":
-			terminal++
-			if !assertResponseContains(c, res).OK {
-				return false
-			}
-		case c.ChatResponseMatches != "":
-			terminal++
-			if !assertChatResponse(server, conversationID, c, true).OK {
-				return false
-			}
-		case c.ChatResponseContains != "":
-			terminal++
-			if !assertChatResponse(server, conversationID, c, false).OK {
-				return false
-			}
+		case c.HTTP != "", c.ToolCalled != "", c.ToolCalledWith != nil, responsePattern(c) != "", responseNeedle(c) != "", c.ChatResponseMatches != "", c.ChatResponseContains != "":
+			terminal = true
 		case c.ChatFinalMessages != nil:
-			if !assertChatFinalMessages(server, conversationID, *c.ChatFinalMessages).OK {
-				return false
-			}
-		case c.IterationsAtMost > 0, c.FinishedWithin != "", c.ToolNotCalled != "", c.ToolNotCalledWith != nil:
-			// Limits and negative assertions are final checks, not evidence
-			// that the requested work has completed.
+		default:
 			continue
 		}
+		if !check(i, c).OK {
+			return false
+		}
 	}
-	return terminal > 0
+	return terminal
 }
 
 func runAsserts(server *testServer, installID int64, sidecarURL, conversationID string, clauses []AssertClause, res *ScenarioResult) []AssertResult {
@@ -2588,50 +2571,53 @@ func runAsserts(server *testServer, installID int64, sidecarURL, conversationID 
 		}
 	}
 	for i, c := range clauses {
-		ar := AssertResult{Clause: assertLabel(i, c), Category: c.Category}
-		switch {
-		case c.HTTP != "":
-			ar = assertHTTP(server, installID, sidecarURL, c)
-		case c.ToolCalled != "":
-			ar = assertToolCalled(c, res)
-		case c.ToolNotCalled != "":
-			ar = assertToolNotCalled(c, res)
-		case c.ToolCalledWith != nil:
-			ar = assertToolCallMatch(c.ToolCalledWith, false, res)
-		case c.ToolNotCalledWith != nil:
-			ar = assertToolCallMatch(c.ToolNotCalledWith, true, res)
-		case responsePattern(c) != "":
-			ar = assertResponseMatches(c, res)
-		case responseNeedle(c) != "":
-			ar = assertResponseContains(c, res)
-		case c.ChatResponseMatches != "":
-			ar = assertChatResponse(server, conversationID, c, true)
-		case c.ChatResponseContains != "":
-			ar = assertChatResponse(server, conversationID, c, false)
-		case c.ChatFinalMessages != nil:
-			ar = assertChatFinalMessages(server, conversationID, *c.ChatFinalMessages)
-		case c.FinishedWithin != "":
-			limit, err := time.ParseDuration(c.FinishedWithin)
-			if err != nil {
-				ar = AssertResult{Clause: "finished_within " + c.FinishedWithin, OK: false, Note: err.Error()}
-			} else {
-				ar = AssertResult{Clause: "finished_within " + c.FinishedWithin,
-					OK: res.ElapsedMs <= limit.Milliseconds(), Got: time.Duration(res.ElapsedMs) * time.Millisecond, Want: limit}
-			}
-		case c.IterationsAtMost > 0:
-			ok := res.Iterations <= c.IterationsAtMost
-			ar = AssertResult{
-				Clause: fmt.Sprintf("iterations_at_most %d", c.IterationsAtMost),
-				OK:     ok, Got: res.Iterations, Want: c.IterationsAtMost,
-			}
-		default:
-			ar.OK = false
-			ar.Note = "unrecognised assert clause"
-		}
-		ar.Category = c.Category
-		out = append(out, ar)
+		out = append(out, evaluateClause(server, installID, sidecarURL, conversationID, c, i, res))
 	}
 	return out
+}
+func evaluateClause(server *testServer, installID int64, sidecarURL, conversationID string, c AssertClause, i int, res *ScenarioResult) AssertResult {
+	ar := AssertResult{Clause: assertLabel(i, c), Category: c.Category}
+	switch {
+	case c.HTTP != "":
+		ar = assertHTTP(server, installID, sidecarURL, c)
+	case c.ToolCalled != "":
+		ar = assertToolCalled(c, res)
+	case c.ToolNotCalled != "":
+		ar = assertToolNotCalled(c, res)
+	case c.ToolCalledWith != nil:
+		ar = assertToolCallMatch(c.ToolCalledWith, false, res)
+	case c.ToolNotCalledWith != nil:
+		ar = assertToolCallMatch(c.ToolNotCalledWith, true, res)
+	case responsePattern(c) != "":
+		ar = assertResponseMatches(c, res)
+	case responseNeedle(c) != "":
+		ar = assertResponseContains(c, res)
+	case c.ChatResponseMatches != "":
+		ar = assertChatResponse(server, conversationID, c, true)
+	case c.ChatResponseContains != "":
+		ar = assertChatResponse(server, conversationID, c, false)
+	case c.ChatFinalMessages != nil:
+		ar = assertChatFinalMessages(server, conversationID, *c.ChatFinalMessages)
+	case c.FinishedWithin != "":
+		limit, err := time.ParseDuration(c.FinishedWithin)
+		if err != nil {
+			ar = AssertResult{Clause: "finished_within " + c.FinishedWithin, OK: false, Note: err.Error()}
+		} else {
+			ar = AssertResult{Clause: "finished_within " + c.FinishedWithin,
+				OK: res.ElapsedMs <= limit.Milliseconds(), Got: time.Duration(res.ElapsedMs) * time.Millisecond, Want: limit}
+		}
+	case c.IterationsAtMost > 0:
+		ok := res.Iterations <= c.IterationsAtMost
+		ar = AssertResult{
+			Clause: fmt.Sprintf("iterations_at_most %d", c.IterationsAtMost),
+			OK:     ok, Got: res.Iterations, Want: c.IterationsAtMost,
+		}
+	default:
+		ar.OK = false
+		ar.Note = "unrecognised assert clause"
+	}
+	ar.Category = c.Category
+	return ar
 }
 
 func assertLabel(i int, c AssertClause) string {
@@ -2674,7 +2660,7 @@ func assertLabel(i int, c AssertClause) string {
 	return fmt.Sprintf("clause #%d", i+1)
 }
 
-func assertHTTP(server *testServer, installID int64, sidecarURL string, c AssertClause) AssertResult {
+func assertHTTP(server *testServer, installID int64, sidecarURL string, c AssertClause) (result AssertResult) {
 	parts := strings.SplitN(c.HTTP, " ", 2)
 	if len(parts) != 2 {
 		return AssertResult{Clause: c.HTTP, OK: false, Note: "expected 'METHOD /path'"}
@@ -2716,6 +2702,7 @@ func assertHTTP(server *testServer, installID int64, sidecarURL string, c Assert
 		return AssertResult{Clause: c.HTTP, OK: false, Note: err.Error()}
 	}
 	defer resp.Body.Close()
+	defer func() { result.httpStatus = resp.StatusCode }()
 	want := c.ExpectStatus
 	if want == 0 {
 		want = 200
@@ -4809,6 +4796,9 @@ func printSummary(w io.Writer, r ScenarioResult, verbose bool) {
 	}
 	fmt.Fprintf(w, "%s %s · %dms · %d iter · %d tokens · $%.4f\n",
 		mark, r.Name, r.ElapsedMs, r.Iterations, r.Tokens.Total, r.CostUSD)
+	if r.SimulationID != "" {
+		fmt.Fprintf(w, "    simulation %s · revision %d · %d/100\n", r.SimulationID, r.Revision, r.SimulationScore)
+	}
 	if t := r.Timing; t != nil {
 		fmt.Fprintf(w, "    %s ×%g · scenario %s · wall %s · %d events · %s\n", t.Mode, t.Speed, time.Duration(t.ScenarioMS)*time.Millisecond, time.Duration(t.WallMS)*time.Millisecond, len(t.Events), r.StopReason)
 	}

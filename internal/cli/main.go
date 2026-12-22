@@ -52,6 +52,8 @@ func Run(version string) {
 		// commands have already exited without touching local state.
 		_ = migrateLegacyLayout()
 		switch invocation.mode {
+		case cliModeSystem:
+			os.Exit(cmdSystem(invocation.args))
 		case cliModeTest:
 			os.Exit(cmdTest(invocation.args))
 		case cliModeUpdate:
@@ -80,6 +82,7 @@ func Run(version string) {
   apteva <command> [arguments]
 
 Commands:
+  system     Export, validate and apply project definitions and revisions
   test       Run agent/provider scenarios
   update     Update Apteva
   https      Set up a domain and HTTPS, or diagnose its connection
